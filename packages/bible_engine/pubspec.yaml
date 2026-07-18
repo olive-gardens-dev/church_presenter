@@ -1,0 +1,32 @@
+name: bible_engine
+description: A clean, isolated Scripture management and query engine.
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: ">=3.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State Management
+  flutter_riverpod: ^2.5.0
+  riverpod_annotation: ^2.3.5
+
+  # Database Infrastructure
+  sqflite: ^2.3.0
+  path: ^1.8.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # Code Generation for Riverpod
+  build_runner: ^2.4.8
+  riverpod_generator: ^2.3.9
+
+flutter:
+  assets:
+    - assets/databases/

@@ -1,0 +1,10 @@
+
+name: church_platform
+
+packages:
+  - "apps/**"
+  - "packages/**"
+
+command:
+  bootstrap:
+    usePubspecOverrides: true

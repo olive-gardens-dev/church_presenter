@@ -1,0 +1,30 @@
+# OS and IDE Files
+.DS_Store
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+melos_*.iml
+
+# Flutter/Dart Build Artifacts
+**/build/
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.pub-cache/
+**/.pub/
+**/.packages
+
+# Melos
+.melos_tool/
+
+# Web generated files
+**/lib/generated_plugin_registrant.dart
+
+# Generated Code (Optional: Un-comment if you prefer not to track generated code)
+# **/*.g.dart
+# **/*.freezed.dart
+
+# Keep pubspec.lock tracked for version consistency across the workspace
+!**/pubspec.lock
