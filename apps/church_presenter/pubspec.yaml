@@ -32,6 +32,7 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+  google_fonts: ^8.2.0
 
   # Local Monorepo Packages
   lumen_design:
@@ -44,7 +45,7 @@ dependencies:
     path: ../../packages/configuration_engine # Add this line
 
   # State Management
-  flutter_riverpod: ^3.3.2
+  flutter_riverpod: ^2.6.1
 
 dev_dependencies:
   flutter_test:
