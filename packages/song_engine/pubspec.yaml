@@ -1,0 +1,31 @@
+name: songs_engine
+description: A clean, isolated Worship Content management and query engine.
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Database & Pathing
+  sqflite_common: ^2.5.0
+  sqflite_common_ffi: ^2.3.3      # Required for desktop (Windows/Mac/Linux) SQLite support
+  path: ^1.9.0
+  path_provider: ^2.1.2  # Required to find the safe application documents directory
+  xml: ^6.5.0
+  uuid: ^4.4.0
+  file_picker: ^8.0.3
+
+
+  # State Management & Dependency Injection
+  flutter_riverpod: ^2.4.9        # Required for the database and repository providers
+
+  # Utilities
+  meta: ^1.11.0                   # Required for the @immutable annotations on our domain models
+
+flutter:
+  assets:
+    - assets/databases/

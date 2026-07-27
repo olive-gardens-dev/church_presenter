@@ -1,0 +1,23 @@
+name: output_engine
+description: Hardware routing and Multi-Window manager for physical displays.
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  desktop_multi_window: ^0.2.0
+  screen_retriever: ^0.2.0
+  window_manager: ^0.4.3
+  presentation_engine:
+    path: ../presentation_engine
+  rendering_engine:
+    path: ../rendering_engine
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

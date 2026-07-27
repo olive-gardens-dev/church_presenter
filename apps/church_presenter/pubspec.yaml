@@ -39,13 +39,25 @@ dependencies:
     path: ../../packages/lumen_design
   core_engine:
     path: ../../packages/core_engine
+  songs_engine:
+    path: ../../packages/song_engine
   observability_engine:
     path: ../../packages/observability_engine
   configuration_engine:
     path: ../../packages/configuration_engine # Add this line
+  presentation_engine:
+    path: ../../packages/presentation_engine
+  rendering_engine:
+    path: ../../packages/rendering_engine
+  output_engine:
+    path: ../../packages/output_engine
+  window_manager: ^0.4.3
 
   # State Management
   flutter_riverpod: ^2.6.1
+  file_picker: ^8.0.3
+  video_player: ^2.8.2
+  intl: ^0.20.3
 
 dev_dependencies:
   flutter_test:

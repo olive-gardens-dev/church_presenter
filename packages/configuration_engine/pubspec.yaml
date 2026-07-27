@@ -10,7 +10,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_riverpod: ^3.3.2
+  flutter_riverpod: ^2.6.1
   sqflite: ^2.4.2+1
   core_engine:
     path: ../core_engine

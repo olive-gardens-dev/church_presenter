@@ -100,35 +100,56 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
   void _onSearchInputChanged(String value) {
     if (_jumpDebounce?.isActive ?? false) _jumpDebounce!.cancel();
+
     _jumpDebounce = Timer(const Duration(milliseconds: 400), () async {
       if (value.trim().isEmpty) {
         ref.read(bibleSearchControllerProvider.notifier).updateQuery('');
         return;
       }
 
-      String normalizedQuery = value.trim();
-      final spaceVerseRegex = RegExp(r'^(.+\s\d+)\s(\d+)$');
-      final match = spaceVerseRegex.firstMatch(normalizedQuery);
-      if (match != null) {
-        normalizedQuery = '${match.group(1)}:${match.group(2)}';
-      }
-
+      final navLanguage = ref.read(navigationLanguageProvider);
       final repository = ref.read(bibleRepositoryProvider);
-      try {
-        final engMetadata = await repository.getTranslationMetadata('ENG_KJV');
-        final parsed = ReferenceParser.parse(normalizedQuery, engMetadata);
 
-        if (parsed != null) {
-          setState(() {
-            _selectedBookNum = parsed.bookNum;
-            _selectedChapter = parsed.chapterNum;
-            _activeVerseIndex = (parsed.verseNum ?? 1) - 1;
-            if (_activeVerseIndex < 0) _activeVerseIndex = 0;
-          });
-          ref.read(bibleSearchControllerProvider.notifier).updateQuery('');
-        } else {
-          ref.read(bibleSearchControllerProvider.notifier).updateQuery(value);
+      try {
+        final navMetadata = await repository.getTranslationMetadata(navLanguage);
+        final bookNames = navMetadata.bookNames;
+        String query = value.trim();
+
+        // Matches space-delimited structural coordinates: [Book] [Chapter] [Verse (optional)]
+        final regex = RegExp(r'^(\d?\s*[a-zA-Z\s]+?)\s+(\d+)(?:[\s:]+(\d+))?$');
+        final match = regex.firstMatch(query);
+
+        if (match != null) {
+          String rawBook = match.group(1)!.trim();
+          int chapter = int.parse(match.group(2)!);
+          int verse = match.group(3) != null ? int.parse(match.group(3)!) : 1;
+
+          String normalizedQueryBook = rawBook.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+
+          if (normalizedQueryBook.length >= 3) {
+            int foundBookNum = -1;
+            for (int i = 0; i < bookNames.length; i++) {
+              String normalizedDbBook = bookNames[i].toLowerCase().replaceAll(RegExp(r'\s+'), '');
+              if (normalizedDbBook.startsWith(normalizedQueryBook)) {
+                foundBookNum = i + 1;
+                break;
+              }
+            }
+
+            if (foundBookNum != -1) {
+              setState(() {
+                _selectedBookNum = foundBookNum;
+                _selectedChapter = chapter;
+                _activeVerseIndex = verse - 1 < 0 ? 0 : verse - 1;
+              });
+
+              ref.read(bibleSearchControllerProvider.notifier).updateQuery('');
+              return;
+            }
+          }
         }
+
+        ref.read(bibleSearchControllerProvider.notifier).updateQuery(value);
       } catch (_) {
         ref.read(bibleSearchControllerProvider.notifier).updateQuery(value);
       }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bible_engine/bible_engine.dart';
+import '../providers/translation_metadata_provider.dart';
 
 class ScriptureSlideRenderer extends ConsumerWidget {
   final Scripture scripture;

@@ -1,5 +1,6 @@
 import 'package:church_presenter/src/screens/media_workspace_screen.dart';
 import 'package:church_presenter/src/screens/presentatio_workspace_screen.dart';
+import 'package:church_presenter/src/screens/worship_workspace_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lumen_design/lumen_design.dart';
@@ -7,6 +8,8 @@ import 'package:core_engine/core_engine.dart';
 import 'package:observability_engine/observability_engine.dart';
 import 'package:configuration_engine/configuration_engine.dart';
 import 'package:bible_engine/bible_engine.dart';
+import 'package:output_engine/output_engine.dart';
+import 'package:window_manager/window_manager.dart'; // Add window_manager
 
 import 'src/components/global_app_bar.dart';
 import 'src/screens/bible_workspace_screen.dart';
@@ -16,21 +19,30 @@ import 'ServiceTimelinePanel.dart';
 
 final workspaceNavigationProvider = StateProvider<int>((ref) => 0);
 
-/// Executes Engine Bootstrapping for Phase 1.
-/// Pre-warms the database connection pool and populates the metadata cache.
 final bibleInitializationProvider = FutureProvider<void>((ref) async {
   const targetTranslations = [
-    'ENG_KJV',
-    'TEL_BSI',
-    'MAL_UNI',
-    'HIN_UNI',
-    'TAM_BSI',
-    'SPA_RVR'
+    'ENG_KJV', 'TEL_BSI', 'MAL_UNI', 'HIN_UNI', 'TAM_BSI', 'SPA_RVR'
   ];
   await ref.read(bibleRepositoryProvider).initialize(targetTranslations);
 });
 
-void main() {
+void main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  if (args.isNotEmpty && args.first == 'multi_window') {
+    final argument = args[2];
+    // Dynamic routing: projector_audience, projector_stage, etc.
+    if (argument.startsWith('projector_')) {
+      final displayType = argument.split('_')[1];
+      runApp(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: ProjectorWindow(displayType: displayType),
+      ));
+      return;
+    }
+  }
+
+  await windowManager.ensureInitialized();
   runApp(
     const ProviderScope(
       child: ChurchPresenterApp(),
@@ -105,11 +117,9 @@ class PresenterDashboardScreen extends ConsumerWidget {
           Expanded(
             child: Row(
               children: [
-                // The active workspace manages its own Left Navigator and Center Canvas
                 Expanded(
                   child: _buildActiveWorkspace(currentNavIndex),
                 ),
-                // Master Output & Layer Control is universally persistent
                 const CommandCenterPanel(),
               ],
             ),
@@ -126,7 +136,7 @@ class PresenterDashboardScreen extends ConsumerWidget {
       case 1:
         return const BibleWorkspaceScreen();
       case 2:
-        return const SongsWorkspaceScreen();
+        return const WorshipWorkspaceScreen();
       case 3:
         return const MediaWorkspaceScreen();
       case 4:
@@ -155,10 +165,7 @@ class _HomeWorkspaceScreenState extends State<HomeWorkspaceScreen> {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        // Left Panel strictly designated for the Home context
         const ServiceTimelinePanel(),
-
-        // Center Grid Canvas
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(16.0),
@@ -205,9 +212,7 @@ class _HomeWorkspaceScreenState extends State<HomeWorkspaceScreen> {
           Text(title, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(width: 16),
           Text(duration, style: const TextStyle(color: Colors.white38, fontSize: 12)),
-
           const Spacer(),
-
           const Icon(Icons.timer_rounded, color: Colors.white54, size: 18),
           const SizedBox(width: 16),
           const Icon(Icons.movie_creation_rounded, color: Colors.white54, size: 18),

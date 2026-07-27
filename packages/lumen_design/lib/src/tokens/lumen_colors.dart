@@ -43,4 +43,11 @@ class LumenColors {
   static const Color success = Color(0xFF10B981); // Matches Emerald
   static const Color warning = Color(0xFFF59E0B); // Matches Amber
   static const Color danger = Color(0xFFEF4444);  // Matches Red
+
+  // ==========================================
+  // CORE ALIASES (For main.dart UI binding)
+  // ==========================================
+
+  static const Color primary = accentBlue;
+  static const Color error = danger;
 }

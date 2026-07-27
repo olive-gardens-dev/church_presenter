@@ -19,6 +19,7 @@ dependencies:
   bible_engine:
     path: ../bible_engine
 
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

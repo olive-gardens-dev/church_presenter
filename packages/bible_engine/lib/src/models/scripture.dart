@@ -24,14 +24,19 @@ class Scripture {
         required String language,
         required String bookName,
       }) {
+    // Safely extract the text by checking all common VerseVIEW column variations.
+    final rawText = map['text'] ?? map['word'] ?? map['verseText'] ?? map['content'] ?? 'Text missing';
+
     return Scripture(
       translationId: translationId,
       language: language,
-      bookNum: map['bookNum'] as int,
+      // Provide safe defaults (0) in case the database returns null for integers
+      bookNum: map['bookNum'] as int? ?? 0,
       bookName: bookName,
-      chapterNum: map['chNum'] as int,
-      verseNum: map['verseNum'] as int,
-      text: map['text'] as String,
+      chapterNum: map['chNum'] as int? ?? 0,
+      verseNum: map['verseNum'] as int? ?? 0,
+      // Force the final output to a String to guarantee UI safety
+      text: rawText.toString(),
     );
   }
 }

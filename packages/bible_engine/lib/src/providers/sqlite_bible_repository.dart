@@ -47,24 +47,28 @@ class SqliteBibleRepository implements BibleRepository {
     final db = await _dbProvider.getDatabase(_getDbFileName(translationId));
     final List<Map<String, dynamic>> configResult = await db.query('configuration');
 
-    String language = 'Unknown';
+    // Default fallback derived from the translation identifier string layout
+    String language = translationId.split('_').first;
     List<String> bookNames = [];
     String fontStack = 'Baloo Chettan, Arial, Helvetica, sans-serif, Calibri';
 
     if (configResult.isNotEmpty) {
       final config = configResult.first;
 
-      if (config.containsKey('language')) {
-        language = config['language'].toString();
+      // Polymorphic case-insensitive column validation
+      final languageKey = config.keys.firstWhere((k) => k.toLowerCase() == 'language', orElse: () => '');
+      if (languageKey.isNotEmpty) {
+        language = config[languageKey].toString();
       }
 
-      if (config.containsKey('bookNames')) {
-        final rawBooks = config['bookNames'].toString();
-        bookNames = rawBooks.split(',').map((e) => e.trim()).toList();
-      }
+      final bookNamesKey = config.keys.firstWhere((k) => k.toLowerCase() == 'booknames', orElse: () => '');
+      if (bookNamesKey.isNotEmpty) {
+        final rawBooks = config[bookNamesKey].toString();
+        bookNames = rawBooks.split(',').map((e) => e.replaceAll('"', '').trim()).toList();      }
 
-      if (config.containsKey('fontStack')) {
-        fontStack = config['fontStack'].toString();
+      final fontStackKey = config.keys.firstWhere((k) => k.toLowerCase() == 'fonts' || k.toLowerCase() == 'fontstack', orElse: () => '');
+      if (fontStackKey.isNotEmpty) {
+        fontStack = config[fontStackKey].toString();
       }
     }
 
@@ -76,7 +80,6 @@ class SqliteBibleRepository implements BibleRepository {
       fontStack: fontStack,
     );
   }
-
   @override
   Future<Scripture> getVerse({
     required String translationId,
@@ -142,7 +145,7 @@ class SqliteBibleRepository implements BibleRepository {
 
     final List<Map<String, dynamic>> maps = await db.query(
       'words',
-      where: 'text LIKE ?',
+      where: 'word LIKE ?', // Updated from 'text' to 'word'
       whereArgs: ['%$query%'],
       limit: limit,
       offset: offset,
