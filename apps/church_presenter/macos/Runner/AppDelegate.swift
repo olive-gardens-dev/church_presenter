@@ -4,35 +4,56 @@ import desktop_multi_window
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  // Retain the activity token to keep the app permanently awake
+  var activity: NSObjectProtocol?
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
   }
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
+
+    // 🚨 CRITICAL BROADCAST FIX: Disable macOS App Nap 🚨
+    // Prevents the OS from freezing the Dart isolates or dropping MethodChannel
+    // messages to projectors when you switch to Chrome or Finder.
+    let options: ProcessInfo.ActivityOptions = [.userInitiated, .latencyCritical, .idleSystemSleepDisabled]
+    activity = ProcessInfo.processInfo.beginActivity(options: options, reason: "Live Video Presentation")
+
     FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
       RegisterGeneratedPlugins(registry: controller)
 
-      if let window = controller.view.window {
-          // 1. Obliterate macOS Window Decorations
-          window.styleMask = [.borderless]
-          window.isOpaque = true
-          window.backgroundColor = .black
-          window.hasShadow = false
+      let channel = FlutterMethodChannel(name: "lefi_native_router", binaryMessenger: controller.engine.binaryMessenger)
 
-          // 2. Elevate to Kiosk Level (Above the Menu Bar and Dock)
-          window.level = .screenSaver
-          window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      channel.setMethodCallHandler { (call, result) in
+          if call.method == "snapToScreen" {
+              if let args = call.arguments as? [String: Any],
+                 let displayIdNumber = args["displayId"] as? NSNumber,
+                 let window = controller.view.window {
 
-          // 3. ProPresenter Routing: Map directly to physical hardware
-          let screens = NSScreen.screens
-          if screens.count > 1 {
-              // Lock strictly to the FIRST external monitor (Audience)
-              let externalScreen = screens[1]
-              window.setFrame(externalScreen.frame, display: true)
-          } else {
-              // Fallback: If no monitor is plugged in, fill the main Mac screen
-              if let mainScreen = screens.first {
-                  window.setFrame(mainScreen.frame, display: true)
+                  let displayId = displayIdNumber.uint32Value
+
+                  window.styleMask = [.borderless]
+                  window.isOpaque = true
+                  window.backgroundColor = .black
+                  window.hasShadow = false
+                  window.level = .screenSaver
+                  window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+                  let targetScreen = NSScreen.screens.first { screen in
+                      guard let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+                      return screenNumber.uint32Value == displayId
+                  }
+
+                  if let screen = targetScreen {
+                      window.setFrame(screen.frame, display: true)
+                  } else {
+                      if let main = NSScreen.main {
+                          window.setFrame(main.frame, display: true)
+                      }
+                  }
+                  result(true)
+              } else {
+                  result(false)
               }
           }
       }

@@ -3,6 +3,7 @@ import 'package:songs_engine/song_engine.dart';
 import 'package:uuid/uuid.dart';
 import 'package:presentation_engine/presentation_engine.dart';
 import 'package:output_engine/output_engine.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final databaseSeederProvider = Provider<DatabaseSeederService>((ref) {
   final repo = ref.watch(worshipContentRepositoryProvider);
@@ -17,7 +18,8 @@ final worshipTagFilterProvider = StateProvider<String>((ref) => 'All');
 
 final worshipFilterDataProvider = FutureProvider.autoDispose<Map<String, List<String>>>((ref) async {
   final repo = ref.watch(worshipContentRepositoryProvider);
-  final allContent = await repo.searchContent('');
+  // 🚨 UI OPTIMIZATION: Switched to Shallow Fetch for building the dropdowns instantly
+  final allContent = await repo.getShallowContentList();
 
   final Set<String> languages = {'All'};
   final Set<String> categories = {'All'};
@@ -68,7 +70,15 @@ final worshipSearchResultsProvider = FutureProvider.autoDispose<List<WorshipCont
   final tag = ref.watch(worshipTagFilterProvider);
   final repo = ref.watch(worshipContentRepositoryProvider);
 
-  List<WorshipContent> results = await repo.searchContent(query);
+  List<WorshipContent> results;
+
+  if (query.isNotEmpty) {
+    // Search requires full FTS indexing
+    results = await repo.searchContent(query);
+  } else {
+    // 🚨 UI OPTIMIZATION: If just filtering by category or scrolling, use shallow fetch
+    results = await repo.getShallowContentList();
+  }
 
   if (language != 'All') {
     results = results.where((c) {
@@ -87,15 +97,33 @@ final worshipSearchResultsProvider = FutureProvider.autoDispose<List<WorshipCont
   return results;
 });
 
+// 🚨 DEEP FETCH TRIGGER: When a user clicks a song, fetch the full object with lyrics and arrangements
 final selectedWorshipContentProvider = StateProvider<WorshipContent?>((ref) => null);
+
+// We need a middle-man provider to handle the Deep Fetch automatically
+final activeWorshipContentProvider = FutureProvider.autoDispose<WorshipContent?>((ref) async {
+  final shallowContent = ref.watch(selectedWorshipContentProvider);
+  if (shallowContent == null) return null;
+
+  // If it already has arrangements, it's a deep object (e.g., from History). Return it.
+  if (shallowContent.masterSections.isNotEmpty) return shallowContent;
+
+  // Otherwise, run a deep fetch for the selected ID
+  final repo = ref.watch(worshipContentRepositoryProvider);
+  return await repo.getContentById(shallowContent.id);
+});
+
 final activeArrangementIdProvider = StateProvider<String?>((ref) => null);
 
 final generatedSlidesProvider = Provider.autoDispose<List<PresentationSlide>>((ref) {
-  final content = ref.watch(selectedWorshipContentProvider);
+  // 🚨 UI OPTIMIZATION: Wait for the Deep Fetch to complete before generating slides
+  final contentAsync = ref.watch(activeWorshipContentProvider);
+  final content = contentAsync.valueOrNull;
+
   final activeArrId = ref.watch(activeArrangementIdProvider);
   final generator = ref.watch(slideGeneratorServiceProvider);
 
-  if (content == null) return [];
+  if (content == null || content.masterSections.isEmpty) return [];
 
   List<ContentSection> activeSections = content.masterSections;
 
@@ -183,74 +211,97 @@ class MediaController {
 
 final mediaControllerProvider = Provider<MediaController>((ref) => MediaController(ref));
 
-final presentationFontProvider = StateProvider<String>((ref) => 'Roboto');
+// 🚨 Persistent Global Background using SharedPreferences
+class GlobalBibleBgNotifier extends AsyncNotifier<String?> {
+  static const _storageKey = 'global_bible_bg_path';
 
-// BUG 2 FIX: Select ONLY the content.id so slides changing don't trigger a video reload!
+  @override
+  Future<String?> build() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_storageKey);
+  }
+
+  Future<void> setBackground(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_storageKey, path);
+    state = AsyncData(path);
+  }
+
+  Future<void> clearBackground() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_storageKey);
+    state = const AsyncData(null);
+  }
+}
+
+final globalBibleBgProvider = AsyncNotifierProvider<GlobalBibleBgNotifier, String?>(
+  GlobalBibleBgNotifier.new,
+);
+
+// 🚨 The Media Router with Fallback Logic
 final liveContentMediaProvider = FutureProvider.autoDispose<List<ContentMedia>>((ref) async {
-  final contentId = ref.watch(livePresentationProvider.select((state) => state.content?.id));
-  if (contentId == null) return [];
+  final content = ref.watch(livePresentationProvider.select((state) => state.content));
+  if (content == null) return [];
 
   final repo = ref.watch(mediaRepositoryProvider);
-  return await repo.getMediaForContent(contentId);
+  final specificMedia = await repo.getMediaForContent(content.id);
+
+  // 1. If Verse-Specific or Song-Specific media exists, use it instantly.
+  if (specificMedia.isNotEmpty) return specificMedia;
+
+  // 2. If it is a Bible verse and has NO specific media, inject the Global Fallback!
+  if (content.type == 'bible') {
+    final globalBgAsync = ref.watch(globalBibleBgProvider);
+    final globalBg = globalBgAsync.valueOrNull;
+    if (globalBg != null) {
+      return [
+        ContentMedia(
+          id: 'GLOBAL_BIBLE',
+          contentId: content.id,
+          mediaType: MediaType.video,
+          filePath: globalBg,
+          isBackground: true,
+          createdAt: DateTime.now(),
+        )
+      ];
+    }
+  }
+
+  return [];
 });
 
-// // REVERTED FIX: Watch the whole state to ensure the provider stays alive
-// final liveContentMediaProvider = FutureProvider.autoDispose<List<ContentMedia>>((ref) async {
-//   final liveState = ref.watch(livePresentationProvider);
-//   if (liveState.content == null) return [];
-//
-//   final repo = ref.watch(mediaRepositoryProvider);
-//   return await repo.getMediaForContent(liveState.content!.id);
-// });
+// --- NEW STYLE PROVIDERS ---
+final presentationFontProvider = StateProvider<String>((ref) => 'Suravaram');
+final presentationFontSizeProvider = StateProvider<double>((ref) => 180.0);
+final presentationFontColorProvider = StateProvider<int>((ref) => 0xFFFFFFFF); // White
+final presentationShadowIntensityProvider = StateProvider<double>((ref) => 1.0); // 0.0 to 2.0
 
-// BULLETPROOF PAYLOAD: Safe array bounds checking, guarantees no null-reference crashes on fast song switches
+// --- UPDATED PAYLOAD PROVIDER ---
 final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
   final liveState = ref.watch(livePresentationProvider);
   final slides = ref.watch(liveGeneratedSlidesProvider);
   final fontName = ref.watch(presentationFontProvider);
+  final fontSize = ref.watch(presentationFontSizeProvider);
+  final fontColor = ref.watch(presentationFontColorProvider);
+  final shadowIntensity = ref.watch(presentationShadowIntensityProvider);
   final mediaListAsync = ref.watch(liveContentMediaProvider);
 
   String text = '';
-  // The Strict Safety Bounds Check
   if (liveState.content != null && slides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < slides.length) {
     text = slides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
   }
 
   String? mediaPath;
-  mediaListAsync.whenData((mediaList) {
-    final bgMedia = mediaList.where((m) => m.isBackground).firstOrNull;
-    mediaPath = bgMedia?.filePath;
-  });
+  final bgMedia = mediaListAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
+  mediaPath = bgMedia?.filePath;
 
   return RenderPayload(
     contentText: text,
     mediaPath: mediaPath,
     fontName: fontName,
     isBlack: liveState.isBlack,
+    fontSize: fontSize,
+    fontColorValue: fontColor,
+    shadowIntensity: shadowIntensity,
   );
 });
-//
-// // BUG 3 FIX: Safe payload generation that handles mismatched indices during rapid song switching
-// final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
-//   final liveState = ref.watch(livePresentationProvider);
-//   final slides = ref.watch(liveGeneratedSlidesProvider);
-//   final fontName = ref.watch(presentationFontProvider);
-//   final mediaListAsync = ref.watch(liveContentMediaProvider);
-//
-//   String text = '';
-//   if (liveState.content != null && slides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < slides.length) {
-//     text = slides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
-//   }
-//
-//   String? mediaPath;
-//   // Use valueOrNull to persist the old mediaPath while the new one is loading
-//   final bgMedia = mediaListAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
-//   mediaPath = bgMedia?.filePath;
-//
-//   return RenderPayload(
-//     contentText: text,
-//     mediaPath: mediaPath,
-//     fontName: fontName,
-//     isBlack: liveState.isBlack,
-//   );
-// });

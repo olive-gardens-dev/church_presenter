@@ -12,6 +12,8 @@ abstract class WorshipContentRepository {
   Future<void> saveContent(WorshipContent content);
   Future<void> saveAllContent(List<WorshipContent> contents);
   Future<List<WorshipContent>> searchContent(String rawQuery, {int limit = 10000});
+  // 🚨 NEW: Shallow Fetch signature
+  Future<List<WorshipContent>> getShallowContentList({String? categoryId});
 }
 
 class SqliteWorshipContentRepository implements WorshipContentRepository {
@@ -24,6 +26,43 @@ class SqliteWorshipContentRepository implements WorshipContentRepository {
   Future<WorshipContent?> getContentById(String id) async {
     final results = await _getContentsByIds([id]);
     return results.isNotEmpty ? results.first : null;
+  }
+
+  // 🚨 NEW: Shallow Fetch Implementation
+  // Bypasses fetching sections, arrangements, and media for lightning-fast UI lists.
+  @override
+  Future<List<WorshipContent>> getShallowContentList({String? categoryId}) async {
+    final db = await _dbProvider.database;
+
+    final whereClause = categoryId != null ? 'category_id = ?' : null;
+    final whereArgs = categoryId != null ? [categoryId] : null;
+
+    final maps = await db.query(
+      'content',
+      where: whereClause,
+      whereArgs: whereArgs,
+      orderBy: 'title ASC',
+    );
+
+    // Also pull metadata for tags/categories to display in the list UI
+    final metaMaps = await db.query('content_metadata');
+    final metaByContent = { for (var m in metaMaps) m['content_id'] as String: ContentMetadata.fromMap(m) };
+
+    return maps.map((map) {
+      final id = map['id'] as String;
+      return WorshipContent(
+        id: id,
+        parentId: map['parent_id'] as String?,
+        title: map['title'] as String,
+        type: map['type'] as String,
+        language: map['language'] as String,
+        createdAt: DateTime.parse(map['created_at'] as String),
+        modifiedAt: DateTime.parse(map['modified_at'] as String),
+        metadata: metaByContent[id] ?? const ContentMetadata(),
+        masterSections: const [], // Ignored to save memory
+        arrangements: const [],   // Ignored to save memory
+      );
+    }).toList();
   }
 
   Future<List<WorshipContent>> _getContentsByIds(List<String> ids) async {
@@ -40,7 +79,6 @@ class SqliteWorshipContentRepository implements WorshipContentRepository {
       final metaMaps = await db.query('content_metadata', where: 'content_id IN ($placeholders)', whereArgs: chunk);
       final sectionMaps = await db.query('content_sections', where: 'content_id IN ($placeholders)', whereArgs: chunk, orderBy: 'sort_order ASC');
 
-      // FIX: Fetch the Arrangements
       final arrMaps = await db.query('content_arrangements', where: 'content_id IN ($placeholders)', whereArgs: chunk);
       final arrIds = arrMaps.map((e) => e['id'] as String).toList();
 
@@ -52,22 +90,65 @@ class SqliteWorshipContentRepository implements WorshipContentRepository {
 
       final metaByContent = { for (var m in metaMaps) m['content_id'] as String: ContentMetadata.fromMap(m) };
 
-      final sectionById = { for (var s in sectionMaps) s['id'] as String: ContentSection.fromMap(s) };
+      // ----------------------------------------------------------------------
+      // 🚨 SAFE AUTO-HEALER: Destroy Ghost Slides, BUT NEVER MERGE TEXT
+      // ----------------------------------------------------------------------
       final masterSectionsByContent = <String, List<ContentSection>>{};
+
+      final rawSectionsByContent = <String, List<Map<String, dynamic>>>{};
       for (var s in sectionMaps) {
-        masterSectionsByContent.putIfAbsent(s['content_id'] as String, () => []).add(ContentSection.fromMap(s));
+        rawSectionsByContent.putIfAbsent(s['content_id'] as String, () => []).add(s);
       }
 
+      rawSectionsByContent.forEach((contentId, rawSecs) {
+        rawSecs.sort((a, b) => (a['sort_order'] as int).compareTo(b['sort_order'] as int));
+
+        final List<ContentSection> healedSections = [];
+        int actualSortOrder = 0;
+
+        for (var sMap in rawSecs) {
+          final sec = ContentSection.fromMap(sMap);
+
+          // A. Identify Ghost Slides (Empty or just <br> / spaces)
+          final stripped = sec.contentRaw.replaceAll(RegExp(r'<br>|\n|\r|<[^>]*>', caseSensitive: false), '').trim();
+
+          // B. If it contains actual text, keep it strictly isolated. NO MERGING.
+          if (stripped.isNotEmpty) {
+            healedSections.add(ContentSection(
+              id: sec.id,
+              type: sec.type,
+              name: sec.name,
+              contentRaw: sec.contentRaw,
+              sortOrder: actualSortOrder++,
+              repeatCount: sec.repeatCount,
+            ));
+          }
+        }
+
+        masterSectionsByContent[contentId] = healedSections;
+      });
+
+      // ----------------------------------------------------------------------
+      // 3. Heal the Arrangements (Clean sequence flow)
+      // ----------------------------------------------------------------------
       final arrangementsByContent = <String, List<ContentArrangement>>{};
       for (var aMap in arrMaps) {
         final cId = aMap['content_id'] as String;
         final aId = aMap['id'] as String;
 
         final relevantArrSecs = arrSecMaps.where((as) => as['arrangement_id'] == aId).toList();
+        relevantArrSecs.sort((a, b) => (a['sort_order'] as int).compareTo(b['sort_order'] as int));
+
         List<ContentSection> orderedSecs = [];
+        final healedSections = masterSectionsByContent[cId] ?? [];
+
         for (var asMap in relevantArrSecs) {
-          final sId = asMap['section_id'] as String;
-          if (sectionById.containsKey(sId)) orderedSecs.add(sectionById[sId]!);
+          String sId = asMap['section_id'] as String;
+
+          final healedSec = healedSections.where((s) => s.id == sId).firstOrNull;
+          if (healedSec != null) {
+            orderedSecs.add(healedSec);
+          }
         }
 
         arrangementsByContent.putIfAbsent(cId, () => []).add(ContentArrangement.fromMap(aMap, orderedSecs));
@@ -99,27 +180,30 @@ class SqliteWorshipContentRepository implements WorshipContentRepository {
     final batch = db.batch();
 
     for (final content in contents) {
-      batch.insert('content', content.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
-      batch.insert('content_metadata', content.metadata.toMap(content.id), conflictAlgorithm: ConflictAlgorithm.replace);
+      final cMap = content.toMap();
+      batch.insert('content', cMap, conflictAlgorithm: ConflictAlgorithm.ignore);
+      batch.update('content', cMap, where: 'id = ?', whereArgs: [content.id]);
+
+      final mMap = content.metadata.toMap(content.id);
+      batch.insert('content_metadata', mMap, conflictAlgorithm: ConflictAlgorithm.ignore);
+      batch.update('content_metadata', mMap, where: 'content_id = ?', whereArgs: [content.id]);
 
       batch.delete('content_sections', where: 'content_id = ?', whereArgs: [content.id]);
       batch.delete('content_arrangements', where: 'content_id = ?', whereArgs: [content.id]);
 
       final buffer = StringBuffer();
 
-      // Save Master Sections
       for (final section in content.masterSections) {
         batch.insert('content_sections', section.toMap(content.id));
         buffer.writeln(section.contentRaw);
       }
 
-      // FIX: Save Arrangements
       for (final arr in content.arrangements) {
         batch.insert('content_arrangements', arr.toMap());
         for (int i = 0; i < arr.orderedSections.length; i++) {
           final sec = arr.orderedSections[i];
           batch.insert('arrangement_sections', {
-            'id': '${arr.id}_$i', // Deterministic ID
+            'id': '${arr.id}_$i',
             'arrangement_id': arr.id,
             'section_id': sec.id,
             'sort_order': i,

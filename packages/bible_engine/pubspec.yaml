@@ -27,6 +27,13 @@ dev_dependencies:
   build_runner: ^2.4.8
   riverpod_generator: ^2.3.9
 
+# ... (name, description, dependencies, etc.)
+
 flutter:
   assets:
-    - assets/databases/
+    - assets/databases/ENG_KJV.db
+    - assets/databases/TEL_BSI.db
+    - assets/databases/MAL_BSI.db
+    - assets/databases/HIN_BSI.db
+    - assets/databases/TAM_BSI.db
+    - assets/databases/SPA_RV.db

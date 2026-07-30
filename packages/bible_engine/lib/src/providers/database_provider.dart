@@ -32,13 +32,19 @@ class DatabaseProvider {
       try {
         await Directory(dirname(path)).create(recursive: true);
 
-        final ByteData data = await rootBundle.load('packages/bible_engine/assets/databases/$dbFileName');
+        final assetPath = 'packages/bible_engine/assets/databases/$dbFileName';
+
+        // 🚨 NEW: Explicitly print the target path to easily identify missing assets
+        print('Attempting to mount asset: $assetPath');
+
+        final ByteData data = await rootBundle.load(assetPath);
         final List<int> bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
 
         await File(path).writeAsBytes(bytes, flush: true);
       } catch (e, stackTrace) {
         logger?.call('File System Exception: Failed to copy database $dbFileName', e, stackTrace);
-        throw Exception('Initialization Error: Failed to mount database into system sandbox. Check storage permissions.');
+        // 🚨 NEW: Error message points to the exact problem (missing from pubspec or case mismatch)
+        throw Exception('Initialization Error: rootBundle could not find packages/bible_engine/assets/databases/$dbFileName. Verify pubspec.yaml and case sensitivity.');
       }
     }
 

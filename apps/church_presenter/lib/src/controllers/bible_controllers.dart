@@ -143,3 +143,12 @@ class BibleSearchController extends AutoDisposeNotifier<BibleSearchState> {
 final bibleSearchControllerProvider = AutoDisposeNotifierProvider<BibleSearchController, BibleSearchState>(
   BibleSearchController.new,
 );
+
+// 🚨 NEW: Presentation Routing Toggles for Bible Verses
+final scriptureRoutingProvider = StateProvider<Map<String, bool>>((ref) {
+  return {
+    'audience': true,
+    'stage': true,
+    'musicians': true,
+  };
+});

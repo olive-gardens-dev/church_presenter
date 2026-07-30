@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:async'; // Added for Debouncer
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -202,7 +202,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
 
   Widget _buildLibraryPane() {
     final searchResultsAsync = ref.watch(worshipSearchResultsProvider);
-    final selectedContent = ref.watch(selectedWorshipContentProvider);
+    final selectedShallowContent = ref.watch(selectedWorshipContentProvider);
     final currentFont = ref.watch(presentationFontProvider);
 
     return Container(
@@ -228,8 +228,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                   padding: EdgeInsets.zero, itemCount: contents.length,
                   separatorBuilder: (context, index) => const Divider(color: Colors.white10, height: 1),
                   itemBuilder: (context, index) {
-                    final content = contents[index];
-                    final isSelected = content.id == selectedContent?.id;
+                    final shallowContent = contents[index];
+                    final isSelected = shallowContent.id == selectedShallowContent?.id;
 
                     return InkWell(
                       onTap: () {
@@ -237,7 +237,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                           _isReflowMode = false;
                         });
                         ref.read(activeArrangementIdProvider.notifier).state = null;
-                        ref.read(selectedWorshipContentProvider.notifier).state = content;
+                        // 🚨 Sets the shallow ID, triggering the Deep Fetch automatically
+                        ref.read(selectedWorshipContentProvider.notifier).state = shallowContent;
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -248,9 +249,9 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(content.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: GoogleFonts.getFont(currentFont, textStyle: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontSize: 14, fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500))),
+                            Text(shallowContent.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: GoogleFonts.getFont(currentFont, textStyle: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontSize: 14, fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500))),
                             const SizedBox(height: 4),
-                            Text(content.language == 'Unknown' ? 'General' : content.language, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                            Text(shallowContent.language == 'Unknown' ? 'General' : shallowContent.language, style: const TextStyle(color: Colors.white38, fontSize: 11)),
                           ],
                         ),
                       ),
@@ -268,36 +269,43 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   }
 
   Widget _buildActionCanvas() {
-    final selectedContent = ref.watch(selectedWorshipContentProvider);
-    if (selectedContent == null) return const Center(child: Text('Select a song from the library to begin.', style: TextStyle(color: Colors.white38)));
+    // 🚨 Watches the DEEP fetch result before rendering the center grid
+    final deepContentAsync = ref.watch(activeWorshipContentProvider);
 
-    return Column(
-      children: [
-        _buildSongCommandBar(selectedContent),
-        Expanded(
-          child: Container(
-            color: const Color(0xFF0F0F0F),
-            child: _isReflowMode
-                ? Row(
-              children: [
-                Expanded(flex: 1, child: _ReflowEditorPane(content: selectedContent)),
-                Container(width: 1, color: Colors.white10),
-                Expanded(
-                  flex: 1,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: _buildDenseSlideGrid(compact: true),
-                  ),
+    return deepContentAsync.when(
+      data: (deepContent) {
+        if (deepContent == null) return const Center(child: Text('Select a song from the library to begin.', style: TextStyle(color: Colors.white38)));
+        return Column(
+          children: [
+            _buildSongCommandBar(deepContent),
+            Expanded(
+              child: Container(
+                color: const Color(0xFF0F0F0F),
+                child: _isReflowMode
+                    ? Row(
+                  children: [
+                    Expanded(flex: 1, child: _ReflowEditorPane(content: deepContent)),
+                    Container(width: 1, color: Colors.white10),
+                    Expanded(
+                      flex: 1,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: _buildDenseSlideGrid(compact: true),
+                      ),
+                    ),
+                  ],
+                )
+                    : Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: _buildDenseSlideGrid(),
                 ),
-              ],
-            )
-                : Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: _buildDenseSlideGrid(),
+              ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
+      loading: () => const Center(child: CircularProgressIndicator(color: LumenColors.primary)),
+      error: (err, _) => Center(child: Text('Error fetching lyrics: $err', style: const TextStyle(color: LumenColors.error))),
     );
   }
 
@@ -475,9 +483,14 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   Widget _buildDenseSlideGrid({bool compact = false}) {
     final slides = ref.watch(generatedSlidesProvider);
     final liveState = ref.watch(livePresentationProvider);
-    final selectedContent = ref.watch(selectedWorshipContentProvider);
+    final deepContentAsync = ref.watch(activeWorshipContentProvider);
+    final selectedContent = deepContentAsync.valueOrNull;
     final activeArrId = ref.watch(activeArrangementIdProvider);
+
     final currentFont = ref.watch(presentationFontProvider);
+    final fontSize = ref.watch(presentationFontSizeProvider);
+    final fontColor = ref.watch(presentationFontColorProvider);
+    final shadowIntensity = ref.watch(presentationShadowIntensityProvider);
 
     return GridView.builder(
       gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
@@ -541,8 +554,10 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                       videoController: isHovered ? _hoverController : _thumbnailController,
                       fontName: currentFont,
                       isCompact: true,
+                      fontSize: fontSize,
+                      fontColorValue: fontColor,
+                      shadowIntensity: shadowIntensity,
                     ),
-
                     Positioned(
                       top: 0, left: 0,
                       child: Container(
@@ -606,12 +621,10 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
               children: [
                 const Text('MEDIA', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
                 const SizedBox(height: 12),
-
                 mediaAsync.when(
                   data: (mediaList) {
                     final bgVideo = mediaList.where((m) => m.isBackground).firstOrNull;
                     final audioTrack = mediaList.where((m) => m.mediaType == MediaType.audio).firstOrNull;
-
                     return Column(
                       children: [
                         _buildMediaSlot(
@@ -653,7 +666,6 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                   loading: () => const CircularProgressIndicator(),
                   error: (_, __) => const Text('Error loading media'),
                 ),
-
                 const Divider(color: Colors.white10, height: 32),
                 const Text('OUTPUT ROUTING', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
                 const SizedBox(height: 12),
@@ -684,12 +696,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   }
 
   Widget _buildMediaSlot({
-    required IconData icon,
-    required String label,
-    required String value,
-    required bool isActive,
-    required VoidCallback onTap,
-    VoidCallback? onClear,
+    required IconData icon, required String label, required String value,
+    required bool isActive, required VoidCallback onTap, VoidCallback? onClear,
   }) {
     return Material(
       color: isActive ? LumenColors.accentBlue.withOpacity(0.1) : Colors.black26,
@@ -699,10 +707,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
         borderRadius: BorderRadius.circular(6),
         child: Container(
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: isActive ? LumenColors.accentBlue : Colors.white10)
-          ),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(6), border: Border.all(color: isActive ? LumenColors.accentBlue : Colors.white10)),
           child: Row(
               children: [
                 Icon(icon, color: isActive ? LumenColors.accentBlue : Colors.white54, size: 20),
@@ -719,10 +724,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                 if (isActive && onClear != null)
                   IconButton(
                     icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
-                    onPressed: onClear,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    splashRadius: 16,
+                    onPressed: onClear, padding: EdgeInsets.zero, constraints: const BoxConstraints(), splashRadius: 16,
                   ),
               ]
           ),
@@ -740,6 +742,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
     final selectedLang = ref.watch(worshipLanguageFilterProvider);
     final selectedCat = ref.watch(worshipCategoryFilterProvider);
     final currentFont = ref.watch(presentationFontProvider);
+    final fontSize = ref.watch(presentationFontSizeProvider);
+    final fontColor = Color(ref.watch(presentationFontColorProvider));
 
     return Container(
       height: 56, padding: const EdgeInsets.symmetric(horizontal: 16), decoration: const BoxDecoration(color: LumenColors.backgroundDark, border: Border(bottom: BorderSide(color: Colors.white10, width: 1))),
@@ -766,21 +770,241 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
             ),
           ),
           _buildFilterButton(Icons.font_download_rounded, currentFont, () => _showSearchablePicker(title: 'Presentation Font', items: _allAvailableFonts, currentValue: currentFont, isFontPicker: true, onSelected: (val) => ref.read(presentationFontProvider.notifier).state = val), isHighlight: true),
+          const SizedBox(width: 8),
+          Container(
+            height: 36,
+            decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+            child: Row(
+              children: [
+                IconButton(icon: const Icon(Icons.remove, color: Colors.white70, size: 14), onPressed: () => ref.read(presentationFontSizeProvider.notifier).update((s) => (s - 4).clamp(20.0, 400.0))),
+                SizedBox(width: 24, child: Center(child: Text('${fontSize.toInt()}', style: const TextStyle(color: Colors.white, fontSize: 12)))),
+                IconButton(icon: const Icon(Icons.add, color: Colors.white70, size: 14), onPressed: () => ref.read(presentationFontSizeProvider.notifier).update((s) => (s + 4).clamp(20.0, 400.0))),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          _buildFilterButton(Icons.format_color_text_rounded, '', () {
+            showDialog(context: context, builder: (_) => const _ProColorPicker());
+          }, iconColor: fontColor),
+          const SizedBox(width: 8),
+          _buildFilterButton(Icons.layers_rounded, 'Shadow', () {
+            showDialog(context: context, builder: (_) => const _ProShadowPicker());
+          }),
         ],
       ),
     );
   }
 
-  Widget _buildFilterButton(IconData icon, String label, VoidCallback onTap, {bool isHighlight = false}) {
+  Widget _buildFilterButton(IconData icon, String label, VoidCallback onTap, {bool isHighlight = false, Color? iconColor}) {
     return InkWell(
       onTap: onTap, borderRadius: BorderRadius.circular(6),
       child: Container(
-        height: 36, padding: const EdgeInsets.symmetric(horizontal: 12), decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
-        child: Row(children: [Icon(icon, color: Colors.white54, size: 14), const SizedBox(width: 6), Container(constraints: const BoxConstraints(maxWidth: 100), child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(color: isHighlight ? LumenColors.accentBlue : Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)))]),
+        height: 36, padding: EdgeInsets.symmetric(horizontal: label.isEmpty ? 8 : 12), decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+        child: Row(children: [
+          Icon(icon, color: iconColor ?? (isHighlight ? LumenColors.accentBlue : Colors.white54), size: 14),
+          if (label.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Container(constraints: const BoxConstraints(maxWidth: 100), child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(color: isHighlight ? LumenColors.accentBlue : Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)))
+          ]
+        ]),
       ),
     );
   }
 }
+
+// -----------------------------------------------------------------------------------------
+// PROFESSIONAL ADVANCED COLOR PICKER
+// -----------------------------------------------------------------------------------------
+class _ProColorPicker extends ConsumerStatefulWidget {
+  const _ProColorPicker();
+  @override
+  ConsumerState<_ProColorPicker> createState() => _ProColorPickerState();
+}
+
+class _ProColorPickerState extends ConsumerState<_ProColorPicker> {
+  late double r, g, b;
+
+  @override
+  void initState() {
+    super.initState();
+    final currentColor = Color(ref.read(presentationFontColorProvider));
+    r = currentColor.red.toDouble();
+    g = currentColor.green.toDouble();
+    b = currentColor.blue.toDouble();
+  }
+
+  void _updateColor() {
+    final newColor = Color.fromRGBO(r.toInt(), g.toInt(), b.toInt(), 1.0);
+    ref.read(presentationFontColorProvider.notifier).state = newColor.value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final previewColor = Color.fromRGBO(r.toInt(), g.toInt(), b.toInt(), 1.0);
+    final hexCode = '#${previewColor.value.toRadixString(16).substring(2).toUpperCase()}';
+
+    final presetColors = [
+      0xFFFFFFFF, 0xFFE0E0E0, 0xFF9E9E9E, 0xFF000000,
+      0xFFF44336, 0xFFE91E63, 0xFF9C27B0, 0xFF673AB7,
+      0xFF3F51B5, 0xFF2196F3, 0xFF03A9F4, 0xFF00BCD4,
+      0xFF009688, 0xFF4CAF50, 0xFF8BC34A, 0xFFCDDC39,
+      0xFFFFEB3B, 0xFFFFC107, 0xFFFF9800, 0xFFFF5722,
+    ];
+
+    return Dialog(
+      backgroundColor: LumenColors.surfaceElevatedDark,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+      child: Container(
+        width: 380,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min, // FIX: Stops vertical expansion
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Advanced Color Inspector', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                IconButton(icon: const Icon(Icons.close, color: Colors.white54, size: 18), onPressed: () => Navigator.pop(context), padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Container(
+                  width: 60, height: 60,
+                  decoration: BoxDecoration(color: previewColor, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('HEX', style: TextStyle(color: Colors.white54, fontSize: 12, fontWeight: FontWeight.bold)),
+                        Text(hexCode, style: const TextStyle(color: Colors.white, fontSize: 14, fontFamily: 'monospace')),
+                      ],
+                    ),
+                  ),
+                )
+              ],
+            ),
+            const SizedBox(height: 24),
+            _buildSliderRow('R', r, Colors.redAccent, (v) => setState(() { r = v; _updateColor(); })),
+            _buildSliderRow('G', g, Colors.greenAccent, (v) => setState(() { g = v; _updateColor(); })),
+            _buildSliderRow('B', b, Colors.blueAccent, (v) => setState(() { b = v; _updateColor(); })),
+            const SizedBox(height: 24),
+            const Text('Presets', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8, runSpacing: 8,
+              children: presetColors.map((c) => InkWell(
+                onTap: () {
+                  setState(() {
+                    final col = Color(c);
+                    r = col.red.toDouble(); g = col.green.toDouble(); b = col.blue.toDouble();
+                    _updateColor();
+                  });
+                },
+                child: Container(width: 28, height: 28, decoration: BoxDecoration(color: Color(c), shape: BoxShape.circle, border: Border.all(color: Colors.white24))),
+              )).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSliderRow(String label, double value, Color activeColor, ValueChanged<double> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8.0),
+      child: Row(
+        children: [
+          SizedBox(width: 20, child: Text(label, style: const TextStyle(color: Colors.white54, fontSize: 13, fontWeight: FontWeight.bold))),
+          Expanded(
+            child: SliderTheme(
+              data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), activeTrackColor: activeColor, inactiveTrackColor: Colors.black45, thumbColor: Colors.white),
+              child: Slider(value: value, min: 0, max: 255, onChanged: onChanged),
+            ),
+          ),
+          SizedBox(width: 32, child: Text(value.toInt().toString(), textAlign: TextAlign.right, style: const TextStyle(color: Colors.white, fontSize: 12))),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------------------
+// PROFESSIONAL SHADOW CONTROLLER
+// -----------------------------------------------------------------------------------------
+class _ProShadowPicker extends ConsumerWidget {
+  const _ProShadowPicker();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shadowVal = ref.watch(presentationShadowIntensityProvider);
+
+    return Dialog(
+      backgroundColor: LumenColors.surfaceElevatedDark,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+      child: Container(
+        width: 320,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min, // FIX: Stops vertical expansion monstrosity
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: const [
+                    Icon(Icons.layers_rounded, color: LumenColors.accentBlue, size: 20),
+                    SizedBox(width: 8),
+                    Text('Shadow Engine', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                IconButton(icon: const Icon(Icons.close, color: Colors.white54, size: 18), onPressed: () => Navigator.pop(context), padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Intensity & Depth', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                Text('${(shadowVal * 50).toInt()}%', style: const TextStyle(color: LumenColors.accentBlue, fontSize: 14, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 4,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                  activeTrackColor: LumenColors.accentBlue,
+                  inactiveTrackColor: Colors.white10,
+                  thumbColor: Colors.white,
+                  overlayColor: LumenColors.accentBlue.withOpacity(0.2),
+                ),
+                child: Slider(
+                  value: shadowVal,
+                  min: 0.0,
+                  max: 2.0,
+                  onChanged: (val) => ref.read(presentationShadowIntensityProvider.notifier).state = val,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 
 class _ArrangementBuilderDialog extends StatefulWidget {
   final WorshipContent content;

@@ -24,8 +24,19 @@ class Scripture {
         required String language,
         required String bookName,
       }) {
+
     // Safely extract the text by checking all common VerseVIEW column variations.
-    final rawText = map['text'] ?? map['word'] ?? map['verseText'] ?? map['content'] ?? 'Text missing';
+    String rawText = (map['text'] ?? map['word'] ?? map['verseText'] ?? map['content'] ?? 'Text missing').toString();
+
+    // 🚨 THE FIX: Brutal Sanitization.
+    // Legacy SQLite Bible databases are riddled with hidden \r, \n, and formatting tags.
+    // If these hit the renderer, it breaks the Auto-Scaler's paragraph math.
+    // We strip all line breaks and compress multiple spaces into a single space.
+    String sanitizedText = rawText
+        .replaceAll(RegExp(r'<[^>]*>'), '') // Strip any stray HTML tags
+        .replaceAll(RegExp(r'[\r\n]+'), ' ') // Convert all hidden line breaks to spaces
+        .replaceAll(RegExp(r'\s{2,}'), ' ') // Compress double spaces
+        .trim();
 
     return Scripture(
       translationId: translationId,
@@ -35,8 +46,7 @@ class Scripture {
       bookName: bookName,
       chapterNum: map['chNum'] as int? ?? 0,
       verseNum: map['verseNum'] as int? ?? 0,
-      // Force the final output to a String to guarantee UI safety
-      text: rawText.toString(),
+      text: sanitizedText,
     );
   }
 }

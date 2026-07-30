@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:lumen_design/lumen_design.dart';
 import 'package:output_engine/output_engine.dart';
 import 'package:presentation_engine/presentation_engine.dart';
@@ -10,6 +9,7 @@ import 'package:songs_engine/song_engine.dart';
 import 'package:video_player/video_player.dart';
 import 'package:intl/intl.dart';
 import 'src/controllers/worship_controllers.dart';
+import 'src/controllers/bible_controllers.dart';
 
 class CommandCenterPanel extends ConsumerStatefulWidget {
   const CommandCenterPanel({super.key});
@@ -28,8 +28,62 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
 
   @override
   void dispose() {
-    _livePreviewController?.dispose();
+    _livePreviewController?.pause().then((_) => _livePreviewController?.dispose());
     super.dispose();
+  }
+
+  void _dispatchToProjectors() {
+    final liveState = ref.read(livePresentationProvider);
+    final liveSlides = ref.read(liveGeneratedSlidesProvider);
+    final currentFont = ref.read(presentationFontProvider);
+    final fontSize = ref.read(presentationFontSizeProvider);
+    final fontColor = ref.read(presentationFontColorProvider);
+    final shadowIntensity = ref.read(presentationShadowIntensityProvider);
+    final router = ref.read(outputWindowManagerProvider);
+
+    String previewText = '';
+
+    if (liveState.content?.type == 'bible') {
+      if (liveState.content!.masterSections.isNotEmpty) {
+        previewText = liveState.content!.masterSections.first.contentRaw
+            .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'[\r\n]+'), ' ')
+            .trim();
+      }
+    }
+    else if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
+      previewText = liveSlides[liveState.slideIndex].content
+          .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
+          .trim();
+    }
+
+    final payload = RenderPayload(
+      contentText: previewText,
+      mediaPath: _currentLiveBgPath,
+      fontName: currentFont,
+      isBlack: liveState.isBlack,
+      fontSize: fontSize,
+      fontColorValue: fontColor,
+      shadowIntensity: shadowIntensity,
+    );
+
+    final jsonStr = payload.toJson();
+    if (_lastDispatchedJson == jsonStr) return;
+    _lastDispatchedJson = jsonStr;
+
+    // 🚨 UPDATED: Apply routing logic independently for Bible verses
+    Future.microtask(() {
+      if (liveState.content?.type == 'bible') {
+        final routing = ref.read(scriptureRoutingProvider);
+        if (routing['audience'] == true && router.isDisplayActive('audience')) router.dispatchPayload('audience', payload);
+        if (routing['stage'] == true && router.isDisplayActive('stage')) router.dispatchPayload('stage', payload);
+        if (routing['musicians'] == true && router.isDisplayActive('musicians')) router.dispatchPayload('musicians', payload);
+      } else {
+        if (router.isDisplayActive('audience')) router.dispatchPayload('audience', payload);
+        if (router.isDisplayActive('stage')) router.dispatchPayload('stage', payload);
+        if (router.isDisplayActive('musicians')) router.dispatchPayload('musicians', payload);
+      }
+    });
   }
 
   @override
@@ -41,23 +95,37 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
 
         if (newPath != _currentLiveBgPath) {
           _currentLiveBgPath = newPath;
-          _livePreviewController?.dispose();
-          _livePreviewController = null;
+
+          if (_livePreviewController != null) {
+            final oldController = _livePreviewController!;
+            oldController.pause().then((_) => oldController.dispose());
+            _livePreviewController = null;
+          }
 
           if (newPath != null) {
             final lower = newPath.toLowerCase();
             if (lower.endsWith('.mp4') || lower.endsWith('.m4v') || lower.endsWith('.mov')) {
               _livePreviewController = VideoPlayerController.file(File(newPath))
                 ..initialize().then((_) {
-                  _livePreviewController!.setLooping(true);
-                  _livePreviewController!.play();
-                  if (mounted) setState(() {});
+                  if (mounted) {
+                    _livePreviewController!.setLooping(true);
+                    _livePreviewController!.play();
+                    setState(() {});
+                  }
                 });
             }
           }
+          _dispatchToProjectors();
         }
       });
     });
+
+    ref.listen(livePresentationProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(liveGeneratedSlidesProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(presentationFontProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(presentationFontSizeProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(presentationFontColorProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(presentationShadowIntensityProvider, (_, __) => _dispatchToProjectors());
 
     return Container(
       width: 400,
@@ -135,41 +203,91 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     );
   }
 
+  void _showHardwareRoutingDialog(BuildContext context, OutputWindowManager router) {
+    router.refreshDisplays();
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: LumenColors.surfaceElevatedDark,
+        title: const Text('Hardware Display Routing', style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: router.availableDisplays.map((display) {
+              final isMain = display.id == router.availableDisplays.first.id;
+              final currentFeed = router.routingTable[display.id.toString()] ?? 'none';
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: LumenColors.surfaceDark,
+                    border: Border.all(color: Colors.white10),
+                    borderRadius: BorderRadius.circular(8)
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(isMain ? 'Built-in Display' : 'External Monitor', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        Text('${display.size.width.toInt()}x${display.size.height.toInt()}', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                      ],
+                    ),
+                    DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: currentFeed,
+                        dropdownColor: LumenColors.backgroundDark,
+                        style: const TextStyle(color: LumenColors.accentBlue, fontSize: 13, fontWeight: FontWeight.bold),
+                        items: const [
+                          DropdownMenuItem(value: 'none', child: Text('Unassigned')),
+                          DropdownMenuItem(value: 'audience', child: Text('Audience')),
+                          DropdownMenuItem(value: 'stage', child: Text('Stage Display')),
+                          DropdownMenuItem(value: 'musicians', child: Text('Musicians')),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            router.assignDisplay(display, value);
+                            Navigator.pop(context);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSection2And3PreviewAndLayers() {
     final liveState = ref.watch(livePresentationProvider);
     final liveSlides = ref.watch(liveGeneratedSlidesProvider);
     final currentFont = ref.watch(presentationFontProvider);
     final router = ref.watch(outputWindowManagerProvider);
 
+    final fontSize = ref.watch(presentationFontSizeProvider);
+    final fontColor = ref.watch(presentationFontColorProvider);
+    final shadowIntensity = ref.watch(presentationShadowIntensityProvider);
+
     String previewText = '';
 
-    // Future Implementation: Branch logic here based on _selectedPreviewScreen for chords/stage formats
-    if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
+    if (liveState.content?.type == 'bible') {
+      if (liveState.content!.masterSections.isNotEmpty) {
+        previewText = liveState.content!.masterSections.first.contentRaw
+            .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'[\r\n]+'), ' ')
+            .trim();
+      }
+    } else if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
       previewText = liveSlides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
     }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final payload = RenderPayload(
-        contentText: previewText,
-        mediaPath: _currentLiveBgPath,
-        fontName: currentFont,
-        isBlack: liveState.isBlack,
-      );
-
-      final jsonStr = payload.toJson();
-      if (_lastDispatchedJson != jsonStr) {
-        _lastDispatchedJson = jsonStr;
-
-        // Dispatch payload to all active screens simultaneously
-        if (router.isDisplayActive('audience')) {
-          router.dispatchPayload('audience', payload);
-        }
-        if (router.isDisplayActive('stage')) {
-          // Send specific stage payload (currently mirroring audience)
-          router.dispatchPayload('stage', payload);
-        }
-      }
-    });
 
     return Padding(
       padding: const EdgeInsets.all(12.0),
@@ -191,6 +309,9 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
                   videoController: _livePreviewController,
                   fontName: currentFont,
                   isCompact: true,
+                  fontSize: fontSize,
+                  fontColorValue: fontColor,
+                  shadowIntensity: shadowIntensity,
                 ),
                 Positioned(
                   left: 8,
@@ -207,20 +328,17 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
                 Positioned(
                   left: 32,
                   bottom: 8,
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedPreviewScreen,
-                      dropdownColor: LumenColors.surfaceElevatedDark,
-                      icon: const Icon(Icons.keyboard_arrow_down, color: Colors.white70, size: 14),
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                      items: const [
-                        DropdownMenuItem(value: 'audience', child: Text('Audience')),
-                        DropdownMenuItem(value: 'stage', child: Text('Stage Display')),
-                        DropdownMenuItem(value: 'musicians', child: Text('Musicians')),
+                  child: InkOnce(
+                    onTap: () => _showHardwareRoutingDialog(context, router),
+                    child: Row(
+                      children: [
+                        Text(
+                            _selectedPreviewScreen.toUpperCase(),
+                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.settings_input_hdmi_rounded, color: Colors.white70, size: 14),
                       ],
-                      onChanged: (value) {
-                        if (value != null) setState(() => _selectedPreviewScreen = value);
-                      },
                     ),
                   ),
                 ),
@@ -475,6 +593,21 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class InkOnce extends StatelessWidget {
+  final VoidCallback onTap;
+  final Widget child;
+
+  const InkOnce({super.key, required this.onTap, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: child,
     );
   }
 }

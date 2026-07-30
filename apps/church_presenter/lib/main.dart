@@ -31,12 +31,16 @@ void main(List<String> args) async {
 
   if (args.isNotEmpty && args.first == 'multi_window') {
     final argument = args[2];
-    // Dynamic routing: projector_audience, projector_stage, etc.
     if (argument.startsWith('projector_')) {
-      final displayType = argument.split('_')[1];
+      final parts = argument.split('_');
+      final displayType = parts[1];
+
+      // Extract the physical hardware ID
+      final displayId = parts.length > 2 ? int.tryParse(parts[2]) : null;
+
       runApp(MaterialApp(
         debugShowCheckedModeBanner: false,
-        home: ProjectorWindow(displayType: displayType),
+        home: ProjectorWindow(displayType: displayType, displayId: displayId),
       ));
       return;
     }

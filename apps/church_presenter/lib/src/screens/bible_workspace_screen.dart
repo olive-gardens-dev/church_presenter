@@ -4,8 +4,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lumen_design/lumen_design.dart';
 import 'package:bible_engine/bible_engine.dart';
+import 'package:presentation_engine/presentation_engine.dart';
+import 'package:songs_engine/song_engine.dart';
+import 'package:file_picker/file_picker.dart';
 import '../controllers/bible_controllers.dart';
+import '../controllers/worship_controllers.dart';
 import '../providers/translation_metadata_provider.dart';
+
+// --- Local Provider to check Verse-Specific Media in the Inspector ---
+final verseSpecificMediaProvider = FutureProvider.family.autoDispose<ContentMedia?, String>((ref, contentId) async {
+  final repo = ref.watch(mediaRepositoryProvider);
+  final media = await repo.getMediaForContent(contentId);
+  return media.where((m) => m.isBackground).firstOrNull;
+});
 
 class ChapterRequest {
   final String translationId;
@@ -54,12 +65,13 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   int _selectedChapter = 1;
   String _selectedFont = 'Roboto';
   bool _isOffline = false;
+  bool _isInspectorOpen = false;
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   Timer? _jumpDebounce;
 
-  final Set<String> _downloadedFonts = {'Roboto', 'Open Sans'};
+  final Set<String> _downloadedFonts = {'Roboto', 'Open Sans', 'Noto Sans Telugu'};
   late final List<String> _allAvailableFonts;
 
   final List<int> _chapterCounts = [
@@ -97,6 +109,76 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
       ref.read(bibleSearchControllerProvider.notifier).loadMore();
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // 🚨 THE PRESENTATION ADAPTER
+  // ---------------------------------------------------------------------------
+  String _generateVerseId(Scripture scripture, String translationId) {
+    return 'BIBLE_${translationId}_${scripture.bookNum}_${scripture.chapterNum}_${scripture.verseNum}';
+  }
+  void _fireVerseToProjectors(Scripture scripture, String translationId) {
+    final uniqueId = _generateVerseId(scripture, translationId);
+
+    // FORCE SINGLE SLIDE: Destroy all structural formatting and legacy delimiters
+    // before the Song Engine slide-splitter processes the payload.
+    final sanitizedText = scripture.text
+        .replaceAll(RegExp(r'<[^>]*>'), '') // Strip HTML tags
+        .replaceAll(RegExp(r'[\r\n]+'), ' ') // Convert line breaks to spaces
+        .replaceAll(RegExp(r'\s{2,}'), ' ') // Normalize spacing
+        .trim();
+
+    final content = WorshipContent(
+      id: uniqueId,
+      parentId: null,
+      title: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+      type: 'bible',
+      language: translationId,
+      createdAt: DateTime.now(),
+      modifiedAt: DateTime.now(),
+      metadata: const ContentMetadata(),
+      masterSections: [
+        ContentSection(
+          id: uniqueId,
+          type: 'verse',
+          name: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+          contentRaw: sanitizedText, // Inject the flattened string
+          sortOrder: 0,
+          repeatCount: 1,
+        )
+      ],
+      arrangements: [],
+    );
+
+    ref.read(livePresentationProvider.notifier).goLive(content, 0, null);
+  }
+  // void _fireVerseToProjectors(Scripture scripture, String translationId) {
+  //   final uniqueId = _generateVerseId(scripture, translationId);
+  //
+  //   final content = WorshipContent(
+  //     id: uniqueId,
+  //     parentId: null,
+  //     title: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+  //     type: 'bible',
+  //     language: translationId,
+  //     createdAt: DateTime.now(),
+  //     modifiedAt: DateTime.now(),
+  //     metadata: const ContentMetadata(),
+  //     masterSections: [
+  //       ContentSection(
+  //         id: uniqueId,
+  //         type: 'verse',
+  //         name: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+  //         contentRaw: scripture.text,
+  //         sortOrder: 0,
+  //         repeatCount: 1,
+  //       )
+  //     ],
+  //     arrangements: [],
+  //   );
+  //
+  //   // Bypasses App Nap and fires instantly to the hardware projectors
+  //   ref.read(livePresentationProvider.notifier).goLive(content, 0, null);
+  // }
 
   void _onSearchInputChanged(String value) {
     if (_jumpDebounce?.isActive ?? false) _jumpDebounce!.cancel();
@@ -206,7 +288,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                         itemBuilder: (context, index) {
                           final fontName = displayedFonts[index];
                           final isDownloaded = _downloadedFonts.contains(fontName);
-                          final isSelected = fontName == _selectedFont;
+                          final isSelected = fontName == ref.watch(presentationFontProvider);
 
                           return ListTile(
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
@@ -225,6 +307,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                                 ? const Icon(Icons.check_circle, color: Colors.white24, size: 18)
                                 : const Icon(Icons.cloud_download_outlined, color: LumenColors.accentAmber, size: 18),
                             onTap: () {
+                              ref.read(presentationFontProvider.notifier).state = fontName;
                               setState(() {
                                 _selectedFont = fontName;
                                 _downloadedFonts.add(fontName);
@@ -258,7 +341,12 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                 _buildOmniHeader(),
                 const SizedBox(height: 16),
                 Expanded(
-                  child: _buildStatefulCanvas(),
+                  child: Row(
+                    children: [
+                      Expanded(child: _buildStatefulCanvas()),
+                      if (_isInspectorOpen) _buildInspectorPane(),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -272,6 +360,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
     final activeTranslation = ref.watch(activeTranslationProvider);
     final searchState = ref.watch(bibleSearchControllerProvider);
     final navLanguage = ref.watch(navigationLanguageProvider);
+
+    // Wire up global styling from the presentation controllers
+    final currentFont = ref.watch(presentationFontProvider);
+    final fontSize = ref.watch(presentationFontSizeProvider);
+    final fontColor = Color(ref.watch(presentationFontColorProvider));
 
     return Container(
       height: 56,
@@ -346,36 +439,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
           ),
           const SizedBox(width: 16),
 
-          InkWell(
-            onTap: _showFontPicker,
-            borderRadius: BorderRadius.circular(6),
-            child: Container(
-              height: 36,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.05),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.white10),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.font_download_rounded, color: Colors.white54, size: 14),
-                  const SizedBox(width: 8),
-                  Text(
-                      _selectedFont,
-                      style: GoogleFonts.getFont(
-                          _selectedFont,
-                          textStyle: const TextStyle(color: LumenColors.accentBlue, fontSize: 14, fontWeight: FontWeight.w600)
-                      )
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white54, size: 18),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 16),
-
           _buildCustomDropdown(
             icon: Icons.list_alt_rounded,
             value: navLanguage,
@@ -390,16 +453,58 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
           const Spacer(),
 
-          IconButton(
-            icon: Icon(_isOffline ? Icons.wifi_off : Icons.wifi, color: _isOffline ? LumenColors.error : Colors.white54, size: 18),
-            onPressed: () => setState(() => _isOffline = !_isOffline),
-            tooltip: 'Toggle Network Simulation',
+          // Typography Styling Injection
+          _buildFilterButton(Icons.font_download_rounded, currentFont, _showFontPicker, isHighlight: true),
+          const SizedBox(width: 8),
+
+          Container(
+            height: 36,
+            decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+            child: Row(
+              children: [
+                IconButton(icon: const Icon(Icons.remove, color: Colors.white70, size: 14), onPressed: () => ref.read(presentationFontSizeProvider.notifier).update((s) => (s - 4).clamp(20.0, 400.0))),
+                SizedBox(width: 24, child: Center(child: Text('${fontSize.toInt()}', style: const TextStyle(color: Colors.white, fontSize: 12)))),
+                IconButton(icon: const Icon(Icons.add, color: Colors.white70, size: 14), onPressed: () => ref.read(presentationFontSizeProvider.notifier).update((s) => (s + 4).clamp(20.0, 400.0))),
+              ],
+            ),
           ),
           const SizedBox(width: 8),
-          const Icon(Icons.format_size_rounded, color: Colors.white54, size: 18),
+
+          _buildFilterButton(Icons.format_color_text_rounded, '', () {
+            showDialog(context: context, builder: (_) => const _ProColorPicker());
+          }, iconColor: fontColor),
+          const SizedBox(width: 8),
+
+          _buildFilterButton(Icons.layers_rounded, 'Shadow', () {
+            showDialog(context: context, builder: (_) => const _ProShadowPicker());
+          }),
           const SizedBox(width: 16),
-          const Icon(Icons.settings_overscan_rounded, color: Colors.white54, size: 18),
+
+          InkWell(
+            onTap: () => setState(() => _isInspectorOpen = !_isInspectorOpen),
+            child: Container(
+              height: 36, width: 36,
+              decoration: BoxDecoration(color: _isInspectorOpen ? LumenColors.accentBlue.withOpacity(0.2) : Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: _isInspectorOpen ? LumenColors.accentBlue : Colors.white10)),
+              child: Icon(_isInspectorOpen ? Icons.info_rounded : Icons.info_outline_rounded, color: _isInspectorOpen ? LumenColors.accentBlue : Colors.white54, size: 18),
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFilterButton(IconData icon, String label, VoidCallback onTap, {bool isHighlight = false, Color? iconColor}) {
+    return InkWell(
+      onTap: onTap, borderRadius: BorderRadius.circular(6),
+      child: Container(
+        height: 36, padding: EdgeInsets.symmetric(horizontal: label.isEmpty ? 8 : 12), decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+        child: Row(children: [
+          Icon(icon, color: iconColor ?? (isHighlight ? LumenColors.accentBlue : Colors.white54), size: 14),
+          if (label.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Container(constraints: const BoxConstraints(maxWidth: 100), child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(color: isHighlight ? LumenColors.accentBlue : Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)))
+          ]
+        ]),
       ),
     );
   }
@@ -446,6 +551,285 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
               ),
             );
           }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInspectorPane() {
+    // 🚨 FIX: Read the async value correctly
+    final globalBgAsync = ref.watch(globalBibleBgProvider);
+    final globalBg = globalBgAsync.valueOrNull;
+
+    final activeTranslation = ref.watch(activeTranslationProvider);
+    final routing = ref.watch(scriptureRoutingProvider); // 🚨 Routing state
+
+    final request = ChapterRequest(translationId: activeTranslation, bookNum: _selectedBookNum, chapterNum: _selectedChapter);
+    final chapterAsync = ref.watch(bibleChapterProvider(request));
+
+    Scripture? activeScripture;
+    String? uniqueVerseId;
+    if (chapterAsync.hasValue && chapterAsync.value!.isNotEmpty) {
+      if (_activeVerseIndex >= 0 && _activeVerseIndex < chapterAsync.value!.length) {
+        activeScripture = chapterAsync.value![_activeVerseIndex];
+        uniqueVerseId = _generateVerseId(activeScripture, activeTranslation);
+      }
+    }
+
+    return Container(
+      width: 280,
+      margin: const EdgeInsets.only(left: 16),
+      decoration: BoxDecoration(
+        color: LumenColors.surfaceElevatedDark,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12), decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white10))),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline_rounded, color: Colors.white54, size: 16), const SizedBox(width: 8),
+                const Text('Inspector', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                InkWell(onTap: () => setState(() => _isInspectorOpen = false), child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16)),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text('GLOBAL FALLBACK', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+                const SizedBox(height: 8),
+                const Text('Applies to all Bible verses unless a specific override is set.', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                const SizedBox(height: 12),
+                _buildMediaSlot(
+                  icon: Icons.language_rounded,
+                  label: 'Global Bible Loop',
+                  value: globalBg != null ? globalBg.split('/').last : 'None (Black Screen)',
+                  isActive: globalBg != null,
+                  onTap: () async {
+                    // import 'package:file_picker/file_picker.dart'; // Just ensuring it's available
+                    FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.media);
+                    if (result != null && result.files.single.path != null) {
+                      // 🚨 FIX: Call the AsyncNotifier method to save to disk
+                      ref.read(globalBibleBgProvider.notifier).setBackground(result.files.single.path!);
+                    }
+                  },
+                  // 🚨 FIX: Call the AsyncNotifier method to clear from disk
+                  onClear: globalBg != null ? () => ref.read(globalBibleBgProvider.notifier).clearBackground() : null,
+                ),
+
+                const Divider(color: Colors.white10, height: 32),
+
+                const Text('VERSE OVERRIDE', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+                const SizedBox(height: 8),
+
+                if (uniqueVerseId == null)
+                  const Text('Select a verse to apply an override.', style: TextStyle(color: Colors.white38, fontSize: 11))
+                else ...[
+                  Text('Active: ${activeScripture?.bookName} ${activeScripture?.chapterNum}:${activeScripture?.verseNum}', style: const TextStyle(color: LumenColors.accentAmber, fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 12),
+
+                  Consumer(
+                      builder: (context, ref, child) {
+                        final specificMediaAsync = ref.watch(verseSpecificMediaProvider(uniqueVerseId!));
+
+                        return specificMediaAsync.when(
+                          data: (media) => _buildMediaSlot(
+                            icon: Icons.wallpaper_rounded,
+                            label: 'Specific Verse Loop',
+                            value: media != null ? media.filePath.split('/').last : 'Using Global Fallback',
+                            isActive: media != null,
+                            onTap: () async {
+                              FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.media);
+                              if (result != null && result.files.single.path != null) {
+                                await ref.read(mediaControllerProvider).attachMedia(uniqueVerseId!, MediaType.video, result.files.single.path!, true);
+                                ref.invalidate(verseSpecificMediaProvider(uniqueVerseId!));
+                              }
+                            },
+                            onClear: media != null ? () async {
+                              await ref.read(mediaControllerProvider).removeMedia(media.id);
+                              ref.invalidate(verseSpecificMediaProvider(uniqueVerseId!));
+                            } : null,
+                          ),
+                          loading: () => const CircularProgressIndicator(),
+                          error: (_, __) => const Text('Error loading media'),
+                        );
+                      }
+                  )
+                ],
+
+                const Divider(color: Colors.white10, height: 32),
+
+                // 🚨 NEW: Output Routing UI Toggles
+                const Text('DISPLAY ROUTING', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  title: const Text('Audience Screen', style: TextStyle(fontSize: 13, color: Colors.white)),
+                  value: routing['audience'] ?? true,
+                  activeColor: LumenColors.accentBlue,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  onChanged: (bool value) => ref.read(scriptureRoutingProvider.notifier).state = {...routing, 'audience': value},
+                ),
+                SwitchListTile(
+                  title: const Text('Stage Display', style: TextStyle(fontSize: 13, color: Colors.white)),
+                  value: routing['stage'] ?? true,
+                  activeColor: LumenColors.accentBlue,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  onChanged: (bool value) => ref.read(scriptureRoutingProvider.notifier).state = {...routing, 'stage': value},
+                ),
+                SwitchListTile(
+                  title: const Text('Musicians Foldback', style: TextStyle(fontSize: 13, color: Colors.white)),
+                  value: routing['musicians'] ?? true,
+                  activeColor: LumenColors.accentBlue,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  onChanged: (bool value) => ref.read(scriptureRoutingProvider.notifier).state = {...routing, 'musicians': value},
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Widget _buildInspectorPane() {
+  //   final globalBg = ref.watch(globalBibleBgProvider);
+  //   final activeTranslation = ref.watch(activeTranslationProvider);
+  //
+  //   final request = ChapterRequest(translationId: activeTranslation, bookNum: _selectedBookNum, chapterNum: _selectedChapter);
+  //   final chapterAsync = ref.watch(bibleChapterProvider(request));
+  //
+  //   Scripture? activeScripture;
+  //   String? uniqueVerseId;
+  //   if (chapterAsync.hasValue && chapterAsync.value!.isNotEmpty) {
+  //     if (_activeVerseIndex >= 0 && _activeVerseIndex < chapterAsync.value!.length) {
+  //       activeScripture = chapterAsync.value![_activeVerseIndex];
+  //       uniqueVerseId = _generateVerseId(activeScripture, activeTranslation);
+  //     }
+  //   }
+  //
+  //   return Container(
+  //     width: 280,
+  //     margin: const EdgeInsets.only(left: 16),
+  //     decoration: BoxDecoration(
+  //       color: LumenColors.surfaceElevatedDark,
+  //       borderRadius: BorderRadius.circular(8),
+  //       border: Border.all(color: Colors.white10),
+  //     ),
+  //     child: Column(
+  //       children: [
+  //         Container(
+  //           padding: const EdgeInsets.all(12), decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white10))),
+  //           child: Row(
+  //             children: [
+  //               const Icon(Icons.info_outline_rounded, color: Colors.white54, size: 16), const SizedBox(width: 8),
+  //               const Text('Media Inspector', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
+  //               const Spacer(),
+  //               InkWell(onTap: () => setState(() => _isInspectorOpen = false), child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16)),
+  //             ],
+  //           ),
+  //         ),
+  //         Expanded(
+  //           child: ListView(
+  //             padding: const EdgeInsets.all(16),
+  //             children: [
+  //               const Text('GLOBAL FALLBACK', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+  //               const SizedBox(height: 8),
+  //               const Text('Applies to all Bible verses unless a specific override is set.', style: TextStyle(color: Colors.white38, fontSize: 11)),
+  //               const SizedBox(height: 12),
+  //               _buildMediaSlot(
+  //                 icon: Icons.language_rounded,
+  //                 label: 'Global Bible Loop',
+  //                 value: globalBg != null ? globalBg.split('/').last : 'None (Black Screen)',
+  //                 isActive: globalBg != null,
+  //                 onTap: () async {
+  //                   FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.media);
+  //                   if (result != null && result.files.single.path != null) {
+  //                     ref.read(globalBibleBgProvider.notifier).state = result.files.single.path;
+  //                   }
+  //                 },
+  //                 onClear: globalBg != null ? () => ref.read(globalBibleBgProvider.notifier).state = null : null,
+  //               ),
+  //
+  //               const Divider(color: Colors.white10, height: 32),
+  //
+  //               const Text('VERSE OVERRIDE', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+  //               const SizedBox(height: 8),
+  //
+  //               if (uniqueVerseId == null)
+  //                 const Text('Select a verse to apply an override.', style: TextStyle(color: Colors.white38, fontSize: 11))
+  //               else ...[
+  //                 Text('Active: ${activeScripture?.bookName} ${activeScripture?.chapterNum}:${activeScripture?.verseNum}', style: const TextStyle(color: LumenColors.accentAmber, fontSize: 12, fontWeight: FontWeight.w600)),
+  //                 const SizedBox(height: 12),
+  //
+  //                 Consumer(
+  //                     builder: (context, ref, child) {
+  //                       final specificMediaAsync = ref.watch(verseSpecificMediaProvider(uniqueVerseId!));
+  //
+  //                       return specificMediaAsync.when(
+  //                         data: (media) => _buildMediaSlot(
+  //                           icon: Icons.wallpaper_rounded,
+  //                           label: 'Specific Verse Loop',
+  //                           value: media != null ? media.filePath.split('/').last : 'Using Global Fallback',
+  //                           isActive: media != null,
+  //                           onTap: () async {
+  //                             FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.media);
+  //                             if (result != null && result.files.single.path != null) {
+  //                               await ref.read(mediaControllerProvider).attachMedia(uniqueVerseId!, MediaType.video, result.files.single.path!, true);
+  //                               ref.invalidate(verseSpecificMediaProvider(uniqueVerseId!));
+  //                             }
+  //                           },
+  //                           onClear: media != null ? () async {
+  //                             await ref.read(mediaControllerProvider).removeMedia(media.id);
+  //                             ref.invalidate(verseSpecificMediaProvider(uniqueVerseId!));
+  //                           } : null,
+  //                         ),
+  //                         loading: () => const CircularProgressIndicator(),
+  //                         error: (_, __) => const Text('Error loading media'),
+  //                       );
+  //                     }
+  //                 )
+  //               ],
+  //             ],
+  //           ),
+  //         ),
+  //       ],
+  //     ),
+  //   );
+  // }
+
+  Widget _buildMediaSlot({required IconData icon, required String label, required String value, required bool isActive, required VoidCallback onTap, VoidCallback? onClear}) {
+    return Material(
+      color: isActive ? LumenColors.accentBlue.withOpacity(0.1) : Colors.black26,
+      borderRadius: BorderRadius.circular(6),
+      child: InkWell(
+        onTap: onTap, borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(6), border: Border.all(color: isActive ? LumenColors.accentBlue : Colors.white10)),
+          child: Row(
+              children: [
+                Icon(icon, color: isActive ? LumenColors.accentBlue : Colors.white54, size: 20), const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(label, style: TextStyle(color: isActive ? LumenColors.accentBlue : Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: isActive ? Colors.white70 : Colors.white38, fontSize: 11)),
+                      ]
+                  ),
+                ),
+                if (isActive && onClear != null)
+                  IconButton(icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 16), onPressed: onClear, padding: EdgeInsets.zero, constraints: const BoxConstraints(), splashRadius: 16),
+              ]
+          ),
         ),
       ),
     );
@@ -639,6 +1023,10 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
       return const Center(child: Text('No results found.', style: TextStyle(color: Colors.white54)));
     }
 
+    final activeTranslation = ref.watch(activeTranslationProvider);
+    final fontName = ref.watch(presentationFontProvider);
+    final fontColor = Color(ref.watch(presentationFontColorProvider));
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -666,7 +1054,10 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
               final isLive = index == _activeVerseIndex;
 
               return GestureDetector(
-                onTap: () => setState(() => _activeVerseIndex = index),
+                onTap: () {
+                  setState(() => _activeVerseIndex = index);
+                  _fireVerseToProjectors(scripture, activeTranslation);
+                },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -714,17 +1105,18 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                             Text(
                               scripture.bookName,
                               style: GoogleFonts.getFont(
-                                  _selectedFont,
+                                  fontName,
                                   textStyle: const TextStyle(color: LumenColors.accentBlue, fontSize: 12, fontWeight: FontWeight.bold)
                               ),
                             ),
                             const SizedBox(height: 4),
                             Text(
                               scripture.text,
+                              softWrap: true,
                               style: GoogleFonts.getFont(
-                                  _selectedFont,
-                                  textStyle: const TextStyle(
-                                    color: Colors.white,
+                                  fontName,
+                                  textStyle: TextStyle(
+                                    color: fontColor,
                                     fontSize: 18,
                                     fontWeight: FontWeight.w500,
                                     height: 1.4,
@@ -753,6 +1145,8 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   Widget _buildVerseCanvas() {
     final activeTranslation = ref.watch(activeTranslationProvider);
     final metadataAsync = ref.watch(translationMetadataProvider(activeTranslation));
+    final fontName = ref.watch(presentationFontProvider);
+    final fontColor = Color(ref.watch(presentationFontColorProvider));
 
     final request = ChapterRequest(
       translationId: activeTranslation,
@@ -775,7 +1169,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
               return Text(
                 '$bookName $_selectedChapter',
                 style: GoogleFonts.getFont(
-                    _selectedFont,
+                    fontName,
                     textStyle: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w300)
                 ),
               );
@@ -791,6 +1185,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                 return const Center(
                     child: Text(
                         'No verses exist for this chapter.',
+
                         style: TextStyle(color: Colors.white54)
                     )
                 );
@@ -804,7 +1199,10 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                   final isLive = index == _activeVerseIndex;
 
                   return GestureDetector(
-                    onTap: () => setState(() => _activeVerseIndex = index),
+                    onTap: () {
+                      setState(() => _activeVerseIndex = index);
+                      _fireVerseToProjectors(scripture, activeTranslation);
+                    },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 150),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -847,10 +1245,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                           Expanded(
                             child: Text(
                               scripture.text,
+                              softWrap: true,
                               style: GoogleFonts.getFont(
-                                  _selectedFont,
-                                  textStyle: const TextStyle(
-                                    color: Colors.white,
+                                  fontName,
+                                  textStyle: TextStyle(
+                                    color: fontColor,
                                     fontSize: 18,
                                     fontWeight: FontWeight.w500,
                                     height: 1.4,
@@ -880,6 +1279,199 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------------------
+// PROFESSIONAL ADVANCED COLOR PICKER
+// -----------------------------------------------------------------------------------------
+class _ProColorPicker extends ConsumerStatefulWidget {
+  const _ProColorPicker();
+  @override
+  ConsumerState<_ProColorPicker> createState() => _ProColorPickerState();
+}
+
+class _ProColorPickerState extends ConsumerState<_ProColorPicker> {
+  late double r, g, b;
+
+  @override
+  void initState() {
+    super.initState();
+    final currentColor = Color(ref.read(presentationFontColorProvider));
+    r = currentColor.red.toDouble();
+    g = currentColor.green.toDouble();
+    b = currentColor.blue.toDouble();
+  }
+
+  void _updateColor() {
+    final newColor = Color.fromRGBO(r.toInt(), g.toInt(), b.toInt(), 1.0);
+    ref.read(presentationFontColorProvider.notifier).state = newColor.value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final previewColor = Color.fromRGBO(r.toInt(), g.toInt(), b.toInt(), 1.0);
+    final hexCode = '#${previewColor.value.toRadixString(16).substring(2).toUpperCase()}';
+
+    final presetColors = [
+      0xFFFFFFFF, 0xFFE0E0E0, 0xFF9E9E9E, 0xFF000000,
+      0xFFF44336, 0xFFE91E63, 0xFF9C27B0, 0xFF673AB7,
+      0xFF3F51B5, 0xFF2196F3, 0xFF03A9F4, 0xFF00BCD4,
+      0xFF009688, 0xFF4CAF50, 0xFF8BC34A, 0xFFCDDC39,
+      0xFFFFEB3B, 0xFFFFC107, 0xFFFF9800, 0xFFFF5722,
+    ];
+
+    return Dialog(
+      backgroundColor: LumenColors.surfaceElevatedDark,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+      child: Container(
+        width: 380,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Advanced Color Inspector', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                IconButton(icon: const Icon(Icons.close, color: Colors.white54, size: 18), onPressed: () => Navigator.pop(context), padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Container(
+                  width: 60, height: 60,
+                  decoration: BoxDecoration(color: previewColor, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.white10)),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('HEX', style: TextStyle(color: Colors.white54, fontSize: 12, fontWeight: FontWeight.bold)),
+                        Text(hexCode, style: const TextStyle(color: Colors.white, fontSize: 14, fontFamily: 'monospace')),
+                      ],
+                    ),
+                  ),
+                )
+              ],
+            ),
+            const SizedBox(height: 24),
+            _buildSliderRow('R', r, Colors.redAccent, (v) => setState(() { r = v; _updateColor(); })),
+            _buildSliderRow('G', g, Colors.greenAccent, (v) => setState(() { g = v; _updateColor(); })),
+            _buildSliderRow('B', b, Colors.blueAccent, (v) => setState(() { b = v; _updateColor(); })),
+            const SizedBox(height: 24),
+            const Text('Presets', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8, runSpacing: 8,
+              children: presetColors.map((c) => InkWell(
+                onTap: () {
+                  setState(() {
+                    final col = Color(c);
+                    r = col.red.toDouble(); g = col.green.toDouble(); b = col.blue.toDouble();
+                    _updateColor();
+                  });
+                },
+                child: Container(width: 28, height: 28, decoration: BoxDecoration(color: Color(c), shape: BoxShape.circle, border: Border.all(color: Colors.white24))),
+              )).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSliderRow(String label, double value, Color activeColor, ValueChanged<double> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8.0),
+      child: Row(
+        children: [
+          SizedBox(width: 20, child: Text(label, style: const TextStyle(color: Colors.white54, fontSize: 13, fontWeight: FontWeight.bold))),
+          Expanded(
+            child: SliderTheme(
+              data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), activeTrackColor: activeColor, inactiveTrackColor: Colors.black45, thumbColor: Colors.white),
+              child: Slider(value: value, min: 0, max: 255, onChanged: onChanged),
+            ),
+          ),
+          SizedBox(width: 32, child: Text(value.toInt().toString(), textAlign: TextAlign.right, style: const TextStyle(color: Colors.white, fontSize: 12))),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------------------
+// PROFESSIONAL SHADOW CONTROLLER
+// -----------------------------------------------------------------------------------------
+class _ProShadowPicker extends ConsumerWidget {
+  const _ProShadowPicker();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shadowVal = ref.watch(presentationShadowIntensityProvider);
+
+    return Dialog(
+      backgroundColor: LumenColors.surfaceElevatedDark,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+      child: Container(
+        width: 320,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: const [
+                    Icon(Icons.layers_rounded, color: LumenColors.accentBlue, size: 20),
+                    SizedBox(width: 8),
+                    Text('Shadow Engine', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                IconButton(icon: const Icon(Icons.close, color: Colors.white54, size: 18), onPressed: () => Navigator.pop(context), padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Intensity & Depth', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                Text('${(shadowVal * 50).toInt()}%', style: const TextStyle(color: LumenColors.accentBlue, fontSize: 14, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 4,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                  activeTrackColor: LumenColors.accentBlue,
+                  inactiveTrackColor: Colors.white10,
+                  thumbColor: Colors.white,
+                  overlayColor: LumenColors.accentBlue.withOpacity(0.2),
+                ),
+                child: Slider(
+                  value: shadowVal,
+                  min: 0.0,
+                  max: 2.0,
+                  onChanged: (val) => ref.read(presentationShadowIntensityProvider.notifier).state = val,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

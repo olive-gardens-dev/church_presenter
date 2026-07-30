@@ -6,7 +6,6 @@ abstract class MediaRepository {
   Future<void> attachMedia(ContentMedia media);
   Future<void> removeMedia(String mediaId);
   Future<List<ContentMedia>> getMediaForContent(String contentId);
-  Future<ContentMedia?> getBackgroundForContent(String contentId);
 }
 
 class SqliteMediaRepository implements MediaRepository {
@@ -17,6 +16,20 @@ class SqliteMediaRepository implements MediaRepository {
   @override
   Future<void> attachMedia(ContentMedia media) async {
     final db = await _dbProvider.database;
+
+    // 🚨 FIX FOR SQLITE 787 ERROR:
+    // Inject a dummy placeholder into the 'content' table for on-the-fly Bible verses.
+    if (media.contentId.startsWith('BIBLE_')) {
+      await db.insert('content', {
+        'id': media.contentId,
+        'title': 'Bible Verse Fallback',
+        'type': 'bible',
+        'language': 'System',
+        'created_at': DateTime.now().toIso8601String(),
+        'modified_at': DateTime.now().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+
     await db.insert(
       'content_media',
       media.toMap(),
@@ -37,21 +50,8 @@ class SqliteMediaRepository implements MediaRepository {
       'content_media',
       where: 'content_id = ?',
       whereArgs: [contentId],
-      orderBy: 'created_at ASC',
+      orderBy: 'created_at DESC',
     );
     return maps.map((m) => ContentMedia.fromMap(m)).toList();
-  }
-
-  @override
-  Future<ContentMedia?> getBackgroundForContent(String contentId) async {
-    final db = await _dbProvider.database;
-    final maps = await db.query(
-      'content_media',
-      where: 'content_id = ? AND is_background = 1',
-      whereArgs: [contentId],
-      limit: 1,
-    );
-    if (maps.isEmpty) return null;
-    return ContentMedia.fromMap(maps.first);
   }
 }
