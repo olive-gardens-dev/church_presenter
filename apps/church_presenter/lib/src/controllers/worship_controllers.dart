@@ -4,6 +4,8 @@ import 'package:uuid/uuid.dart';
 import 'package:presentation_engine/presentation_engine.dart';
 import 'package:output_engine/output_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// 🚨 PHASE 3: Import the new broadcast engine
+import 'package:broadcast_engine/broadcast_engine.dart';
 
 final databaseSeederProvider = Provider<DatabaseSeederService>((ref) {
   final repo = ref.watch(worshipContentRepositoryProvider);
@@ -18,7 +20,6 @@ final worshipTagFilterProvider = StateProvider<String>((ref) => 'All');
 
 final worshipFilterDataProvider = FutureProvider.autoDispose<Map<String, List<String>>>((ref) async {
   final repo = ref.watch(worshipContentRepositoryProvider);
-  // 🚨 UI OPTIMIZATION: Switched to Shallow Fetch for building the dropdowns instantly
   final allContent = await repo.getShallowContentList();
 
   final Set<String> languages = {'All'};
@@ -73,10 +74,8 @@ final worshipSearchResultsProvider = FutureProvider.autoDispose<List<WorshipCont
   List<WorshipContent> results;
 
   if (query.isNotEmpty) {
-    // Search requires full FTS indexing
     results = await repo.searchContent(query);
   } else {
-    // 🚨 UI OPTIMIZATION: If just filtering by category or scrolling, use shallow fetch
     results = await repo.getShallowContentList();
   }
 
@@ -97,26 +96,63 @@ final worshipSearchResultsProvider = FutureProvider.autoDispose<List<WorshipCont
   return results;
 });
 
-// 🚨 DEEP FETCH TRIGGER: When a user clicks a song, fetch the full object with lyrics and arrangements
 final selectedWorshipContentProvider = StateProvider<WorshipContent?>((ref) => null);
 
-// We need a middle-man provider to handle the Deep Fetch automatically
+// 🚨 UPDATED: Handles transient RAM bypassing & Auto-renaming "Verse 1" bugs
 final activeWorshipContentProvider = FutureProvider.autoDispose<WorshipContent?>((ref) async {
   final shallowContent = ref.watch(selectedWorshipContentProvider);
   if (shallowContent == null) return null;
 
-  // If it already has arrangements, it's a deep object (e.g., from History). Return it.
-  if (shallowContent.masterSections.isNotEmpty) return shallowContent;
+  // 🚨 PHASE 1 BRIDGING: If item is marked transient (RAM-only), bypass SQLite query entirely
+  if (shallowContent.isTransient || shallowContent.masterSections.isNotEmpty) {
+    return shallowContent;
+  }
 
-  // Otherwise, run a deep fetch for the selected ID
+  WorshipContent? content = shallowContent;
   final repo = ref.watch(worshipContentRepositoryProvider);
-  return await repo.getContentById(shallowContent.id);
+  content = await repo.getContentById(shallowContent.id);
+
+  if (content == null) return null;
+
+  // Auto-correct legacy database section names where everything is "Verse 1"
+  bool needsRename = content.masterSections.length > 1 &&
+      content.masterSections.every((s) => s.name.toLowerCase().trim() == 'verse 1' || s.name.toLowerCase().trim() == 'verse');
+
+  if (needsRename) {
+    final fixedSections = <ContentSection>[];
+    for (int i = 0; i < content.masterSections.length; i++) {
+      final sec = content.masterSections[i];
+      fixedSections.add(ContentSection(
+        id: sec.id,
+        type: sec.type,
+        name: 'Verse ${i + 1}',
+        contentRaw: sec.contentRaw,
+        sortOrder: sec.sortOrder,
+        repeatCount: sec.repeatCount,
+      ));
+    }
+
+    content = WorshipContent(
+      id: content.id,
+      parentId: content.parentId,
+      title: content.title,
+      type: content.type,
+      language: content.language,
+      createdAt: content.createdAt,
+      modifiedAt: content.modifiedAt,
+      metadata: content.metadata,
+      masterSections: fixedSections,
+      arrangements: content.arrangements,
+      isTransient: content.isTransient,
+    );
+  }
+
+  return content;
 });
 
 final activeArrangementIdProvider = StateProvider<String?>((ref) => null);
 
 final generatedSlidesProvider = Provider.autoDispose<List<PresentationSlide>>((ref) {
-  // 🚨 UI OPTIMIZATION: Wait for the Deep Fetch to complete before generating slides
   final contentAsync = ref.watch(activeWorshipContentProvider);
   final content = contentAsync.valueOrNull;
 
@@ -139,7 +175,7 @@ final generatedSlidesProvider = Provider.autoDispose<List<PresentationSlide>>((r
   return generator.generateFromSections(
     activeSections,
     mode: SplitMode.smart,
-    config: const SplitConfiguration(linesPerSlide: 4),
+    config: const SplitConfiguration(linesPerSlide: 2), // 🚨 FIX: Strict 2 lines per slide
   );
 });
 
@@ -160,7 +196,7 @@ final liveGeneratedSlidesProvider = Provider.autoDispose<List<PresentationSlide>
   return generator.generateFromSections(
     activeSections,
     mode: SplitMode.smart,
-    config: const SplitConfiguration(linesPerSlide: 4),
+    config: const SplitConfiguration(linesPerSlide: 2), // 🚨 FIX: Strict 2 lines per slide
   );
 });
 
@@ -211,7 +247,6 @@ class MediaController {
 
 final mediaControllerProvider = Provider<MediaController>((ref) => MediaController(ref));
 
-// 🚨 Persistent Global Background using SharedPreferences
 class GlobalBibleBgNotifier extends AsyncNotifier<String?> {
   static const _storageKey = 'global_bible_bg_path';
 
@@ -238,7 +273,6 @@ final globalBibleBgProvider = AsyncNotifierProvider<GlobalBibleBgNotifier, Strin
   GlobalBibleBgNotifier.new,
 );
 
-// 🚨 The Media Router with Fallback Logic
 final liveContentMediaProvider = FutureProvider.autoDispose<List<ContentMedia>>((ref) async {
   final content = ref.watch(livePresentationProvider.select((state) => state.content));
   if (content == null) return [];
@@ -246,10 +280,8 @@ final liveContentMediaProvider = FutureProvider.autoDispose<List<ContentMedia>>(
   final repo = ref.watch(mediaRepositoryProvider);
   final specificMedia = await repo.getMediaForContent(content.id);
 
-  // 1. If Verse-Specific or Song-Specific media exists, use it instantly.
   if (specificMedia.isNotEmpty) return specificMedia;
 
-  // 2. If it is a Bible verse and has NO specific media, inject the Global Fallback!
   if (content.type == 'bible') {
     final globalBgAsync = ref.watch(globalBibleBgProvider);
     final globalBg = globalBgAsync.valueOrNull;
@@ -270,13 +302,11 @@ final liveContentMediaProvider = FutureProvider.autoDispose<List<ContentMedia>>(
   return [];
 });
 
-// --- NEW STYLE PROVIDERS ---
 final presentationFontProvider = StateProvider<String>((ref) => 'Suravaram');
 final presentationFontSizeProvider = StateProvider<double>((ref) => 180.0);
-final presentationFontColorProvider = StateProvider<int>((ref) => 0xFFFFFFFF); // White
-final presentationShadowIntensityProvider = StateProvider<double>((ref) => 1.0); // 0.0 to 2.0
+final presentationFontColorProvider = StateProvider<int>((ref) => 0xFFFFFFFF);
+final presentationShadowIntensityProvider = StateProvider<double>((ref) => 1.0);
 
-// --- UPDATED PAYLOAD PROVIDER ---
 final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
   final liveState = ref.watch(livePresentationProvider);
   final slides = ref.watch(liveGeneratedSlidesProvider);
@@ -287,8 +317,17 @@ final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
   final mediaListAsync = ref.watch(liveContentMediaProvider);
 
   String text = '';
+  String? referenceText;
+
+  // Plumb the reference locally too
+  if (liveState.content?.type == 'bible') {
+    referenceText = liveState.content?.title;
+  }
+
   if (liveState.content != null && slides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < slides.length) {
     text = slides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
+    // 🚨 PHASE 5: Strip chords from the localized RenderPayload provider used in Inspectors
+    text = text.replaceAll(RegExp(r'\[.*?\]'), '').replaceAll('  ', ' ').trim();
   }
 
   String? mediaPath;
@@ -297,6 +336,7 @@ final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
 
   return RenderPayload(
     contentText: text,
+    referenceText: referenceText,
     mediaPath: mediaPath,
     fontName: fontName,
     isBlack: liveState.isBlack,
@@ -305,3 +345,22 @@ final renderPayloadProvider = Provider.autoDispose<RenderPayload>((ref) {
     shadowIntensity: shadowIntensity,
   );
 });
+
+// -----------------------------------------------------------------------------
+// 🚨 PHASE 3: OBS BROADCAST SERVER PROVIDERS
+// -----------------------------------------------------------------------------
+
+/// Manages the lifecycle of the actual HTTP/WebSocket server engine.
+final broadcastServerProvider = Provider<BroadcastServer>((ref) {
+  final server = BroadcastServer(port: 8080);
+
+  // Safely kill the server port if the app is closed or hot-reloaded
+  ref.onDispose(() {
+    server.stop();
+  });
+
+  return server;
+});
+
+/// Tracks the UI state (whether the user has toggled the stream ON or OFF)
+final isBroadcastActiveProvider = StateProvider<bool>((ref) => false);

@@ -1,6 +1,6 @@
-import 'package:church_presenter/src/screens/media_workspace_screen.dart';
-import 'package:church_presenter/src/screens/presentatio_workspace_screen.dart';
-import 'package:church_presenter/src/screens/worship_workspace_screen.dart';
+import 'package:Olive/src/screens/media_workspace_screen.dart';
+import 'package:Olive/src/screens/presentatio_workspace_screen.dart';
+import 'package:Olive/src/screens/worship_workspace_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lumen_design/lumen_design.dart';
@@ -9,6 +9,7 @@ import 'package:observability_engine/observability_engine.dart';
 import 'package:configuration_engine/configuration_engine.dart';
 import 'package:bible_engine/bible_engine.dart';
 import 'package:output_engine/output_engine.dart';
+import 'package:presentation_engine/src/ui/theme_designer_screen.dart';
 import 'package:window_manager/window_manager.dart'; // Add window_manager
 
 import 'src/components/global_app_bar.dart';
@@ -21,7 +22,7 @@ final workspaceNavigationProvider = StateProvider<int>((ref) => 0);
 
 final bibleInitializationProvider = FutureProvider<void>((ref) async {
   const targetTranslations = [
-    'ENG_KJV', 'TEL_BSI', 'MAL_UNI', 'HIN_UNI', 'TAM_BSI', 'SPA_RVR'
+    'ENG_KJV', 'TEL_BSI', 'MAL_BSI', 'HIN_BSI', 'TAM_BSI', 'SPA_RV'
   ];
   await ref.read(bibleRepositoryProvider).initialize(targetTranslations);
 });
@@ -60,7 +61,7 @@ class ChurchPresenterApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'LEFI Presenter',
+      title: 'Olive Presentation',
       debugShowCheckedModeBanner: false,
       theme: LumenTheme.darkTheme,
       home: const EngineInitializationScreen(),
@@ -145,6 +146,9 @@ class PresenterDashboardScreen extends ConsumerWidget {
         return const MediaWorkspaceScreen();
       case 4:
         return const PresentationWorkspaceScreen();
+
+      // case 4:
+      //   return const ThemeDesignerScreen();
       default:
         return const SizedBox.shrink();
     }

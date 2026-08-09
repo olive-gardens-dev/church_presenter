@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lumen_design/lumen_design.dart';
 import 'package:output_engine/output_engine.dart';
@@ -8,8 +9,64 @@ import 'package:rendering_engine/rendering_engine.dart';
 import 'package:songs_engine/song_engine.dart';
 import 'package:video_player/video_player.dart';
 import 'package:intl/intl.dart';
+import 'package:broadcast_engine/broadcast_engine.dart';
 import 'src/controllers/worship_controllers.dart';
 import 'src/controllers/bible_controllers.dart';
+
+final defaultAudienceTheme = PresentationTheme(
+  id: 'default_audience',
+  name: 'Default Audience Theme',
+  category: 'worship',
+  canvasBackgroundColor: 0x00000000,
+  layers: [
+    ThemeLayer(
+      id: 'main_text',
+      name: 'Main Text',
+      type: LayerType.text,
+      contentBinding: 'lyrics_current',
+      bounds: const LayoutBounds(x: 0.05, y: 0.05, width: 0.90, height: 0.90),
+      zIndex: 10,
+      typography: const TypographyConfig(
+        fontFamily: 'Roboto',
+        maxSize: 120.0,
+        minSize: 30.0,
+        hasStroke: true,
+        hasShadow: true,
+      ),
+    ),
+  ],
+);
+
+final defaultObsTheme = PresentationTheme(
+  id: 'default_obs',
+  name: 'Default OBS Lower Third Theme',
+  category: 'worship',
+  canvasBackgroundColor: 0x00000000,
+  layers: [
+    ThemeLayer(
+      id: 'main_text',
+      name: 'Main Lyrics',
+      type: LayerType.text,
+      contentBinding: 'lyrics_current',
+      bounds: const LayoutBounds(x: 0.05, y: 0.70, width: 0.90, height: 0.25),
+      zIndex: 10,
+      typography: const TypographyConfig(
+        fontFamily: 'Roboto',
+        maxSize: 80.0,
+        minSize: 24.0,
+        hasStroke: true,
+        hasShadow: true,
+      ),
+    ),
+  ],
+);
+
+final activeAudienceThemeProvider = StateProvider<PresentationTheme>((ref) => defaultAudienceTheme);
+final activeObsThemeProvider = StateProvider<PresentationTheme>((ref) => defaultObsTheme);
+
+final savedThemesProvider = FutureProvider.autoDispose<List<PresentationTheme>>((ref) async {
+  return await ref.read(themeRepositoryProvider).getAllThemes();
+});
 
 class CommandCenterPanel extends ConsumerStatefulWidget {
   const CommandCenterPanel({super.key});
@@ -41,7 +98,11 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     final shadowIntensity = ref.read(presentationShadowIntensityProvider);
     final router = ref.read(outputWindowManagerProvider);
 
+    final audienceTheme = ref.read(activeAudienceThemeProvider);
+    final obsTheme = ref.read(activeObsThemeProvider);
+
     String previewText = '';
+    String? referenceText;
 
     if (liveState.content?.type == 'bible') {
       if (liveState.content!.masterSections.isNotEmpty) {
@@ -49,76 +110,150 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
             .replaceAll(RegExp(r'[\r\n]+'), ' ')
             .trim();
+        referenceText = liveState.content!.title;
       }
-    }
-    else if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
+    } else if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
       previewText = liveSlides[liveState.slideIndex].content
           .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
           .trim();
     }
 
-    final payload = RenderPayload(
-      contentText: previewText,
+    String cleanText = previewText.replaceAll(RegExp(r'\[.*?\]'), '').replaceAll('  ', ' ').trim();
+    String stageText = previewText;
+
+    String finalAudienceText = cleanText;
+    String? finalAudienceRef = referenceText;
+
+    if (referenceText != null && referenceText.isNotEmpty) {
+      final hasRefLayer = audienceTheme.layers.any((l) => l.contentBinding == 'scripture_reference');
+      if (!hasRefLayer) {
+        finalAudienceText = '$referenceText\n$cleanText';
+        finalAudienceRef = null;
+      }
+    }
+
+    String finalObsText = cleanText;
+    String? finalObsRef = referenceText;
+
+    if (referenceText != null && referenceText.isNotEmpty) {
+      final hasRefLayer = obsTheme.layers.any((l) => l.contentBinding == 'scripture_reference');
+      if (!hasRefLayer) {
+        finalObsText = '$referenceText\n$cleanText';
+        finalObsRef = null;
+      }
+    }
+
+    String finalStageText = stageText;
+    String? finalStageRef = referenceText;
+    if (referenceText != null && referenceText.isNotEmpty) {
+      final hasRefLayer = audienceTheme.layers.any((l) => l.contentBinding == 'scripture_reference');
+      if (!hasRefLayer) {
+        finalStageText = '$referenceText\n$stageText';
+        finalStageRef = null;
+      }
+    }
+
+    final audiencePayload = RenderPayload(
+      contentText: finalAudienceText,
+      referenceText: finalAudienceRef,
       mediaPath: _currentLiveBgPath,
-      fontName: currentFont,
       isBlack: liveState.isBlack,
+      theme: audienceTheme.toMap(),
+      fontName: currentFont,
       fontSize: fontSize,
       fontColorValue: fontColor,
       shadowIntensity: shadowIntensity,
     );
 
-    final jsonStr = payload.toJson();
-    if (_lastDispatchedJson == jsonStr) return;
-    _lastDispatchedJson = jsonStr;
+    final obsPayload = RenderPayload(
+      contentText: finalObsText,
+      referenceText: finalObsRef,
+      mediaPath: null,
+      isBlack: liveState.isBlack,
+      theme: obsTheme.toMap(),
+      fontName: currentFont,
+      fontSize: fontSize,
+      fontColorValue: fontColor,
+      shadowIntensity: shadowIntensity,
+    );
 
-    // 🚨 UPDATED: Apply routing logic independently for Bible verses
+    final stagePayload = RenderPayload(
+      contentText: finalStageText,
+      referenceText: finalStageRef,
+      mediaPath: _currentLiveBgPath,
+      isBlack: liveState.isBlack,
+      theme: audienceTheme.toMap(),
+      fontName: currentFont,
+      fontSize: fontSize,
+      fontColorValue: fontColor,
+      shadowIntensity: shadowIntensity,
+    );
+
+    final audienceJsonStr = audiencePayload.toJson();
+    final obsJsonStr = obsPayload.toJson();
+    final combinedHash = audienceJsonStr + obsJsonStr;
+
+    if (_lastDispatchedJson == combinedHash) return;
+    _lastDispatchedJson = combinedHash;
+
+    final isObsActive = ref.read(isBroadcastActiveProvider);
+    if (isObsActive) {
+      ref.read(broadcastServerProvider).broadcastPayload(obsPayload.toJson());
+    }
+
     Future.microtask(() {
       if (liveState.content?.type == 'bible') {
         final routing = ref.read(scriptureRoutingProvider);
-        if (routing['audience'] == true && router.isDisplayActive('audience')) router.dispatchPayload('audience', payload);
-        if (routing['stage'] == true && router.isDisplayActive('stage')) router.dispatchPayload('stage', payload);
-        if (routing['musicians'] == true && router.isDisplayActive('musicians')) router.dispatchPayload('musicians', payload);
+        if (routing['audience'] == true && router.isDisplayActive('audience')) router.dispatchPayload('audience', audiencePayload);
+        if (routing['stage'] == true && router.isDisplayActive('stage')) router.dispatchPayload('stage', audiencePayload);
+        if (routing['musicians'] == true && router.isDisplayActive('musicians')) router.dispatchPayload('musicians', audiencePayload);
       } else {
-        if (router.isDisplayActive('audience')) router.dispatchPayload('audience', payload);
-        if (router.isDisplayActive('stage')) router.dispatchPayload('stage', payload);
-        if (router.isDisplayActive('musicians')) router.dispatchPayload('musicians', payload);
+        if (router.isDisplayActive('audience')) router.dispatchPayload('audience', audiencePayload);
+        if (router.isDisplayActive('stage')) router.dispatchPayload('stage', stagePayload);
+        if (router.isDisplayActive('musicians')) router.dispatchPayload('musicians', stagePayload);
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<List<ContentMedia>>>(liveContentMediaProvider, (previous, next) {
-      next.whenData((mediaList) {
-        final bgMedia = mediaList.where((m) => m.isBackground).firstOrNull;
-        final newPath = bgMedia?.filePath;
+    // 🚨 THE DEFINITIVE FIX: Declarative State Synchronization
+    // Instead of relying on fragile listeners that fail if the tab is inactive,
+    // we explicitly WATCH the media provider. This forces the Command Center to
+    // evaluate the media path the instant it changes.
+    final liveMediaAsync = ref.watch(liveContentMediaProvider);
+    final bgMedia = liveMediaAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
+    final targetPath = bgMedia?.filePath;
 
-        if (newPath != _currentLiveBgPath) {
-          _currentLiveBgPath = newPath;
+    // If the path Riverpod sees doesn't match our local controller, sync them instantly!
+    if (targetPath != _currentLiveBgPath) {
+      _currentLiveBgPath = targetPath;
 
-          if (_livePreviewController != null) {
-            final oldController = _livePreviewController!;
-            oldController.pause().then((_) => oldController.dispose());
-            _livePreviewController = null;
-          }
+      if (_livePreviewController != null) {
+        _livePreviewController!.pause();
+        _livePreviewController!.dispose();
+        _livePreviewController = null;
+      }
 
-          if (newPath != null) {
-            final lower = newPath.toLowerCase();
-            if (lower.endsWith('.mp4') || lower.endsWith('.m4v') || lower.endsWith('.mov')) {
-              _livePreviewController = VideoPlayerController.file(File(newPath))
-                ..initialize().then((_) {
-                  if (mounted) {
-                    _livePreviewController!.setLooping(true);
-                    _livePreviewController!.play();
-                    setState(() {});
-                  }
-                });
-            }
-          }
-          _dispatchToProjectors();
+      if (targetPath != null) {
+        final lower = targetPath.toLowerCase();
+        if (lower.endsWith('.mp4') || lower.endsWith('.m4v') || lower.endsWith('.mov')) {
+          _livePreviewController = VideoPlayerController.file(File(targetPath))
+            ..initialize().then((_) {
+              if (mounted) {
+                _livePreviewController!.setLooping(true);
+                _livePreviewController!.play();
+                setState(() {}); // Force repaint once video is ready
+              }
+            }).catchError((_) {
+              if (mounted) setState(() {});
+            });
         }
-      });
-    });
+      }
+
+      // Dispatch the new path to projectors immediately, outside the build phase
+      Future.microtask(() => _dispatchToProjectors());
+    }
 
     ref.listen(livePresentationProvider, (_, __) => _dispatchToProjectors());
     ref.listen(liveGeneratedSlidesProvider, (_, __) => _dispatchToProjectors());
@@ -126,6 +261,8 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     ref.listen(presentationFontSizeProvider, (_, __) => _dispatchToProjectors());
     ref.listen(presentationFontColorProvider, (_, __) => _dispatchToProjectors());
     ref.listen(presentationShadowIntensityProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(activeAudienceThemeProvider, (_, __) => _dispatchToProjectors());
+    ref.listen(activeObsThemeProvider, (_, __) => _dispatchToProjectors());
 
     return Container(
       width: 400,
@@ -147,59 +284,47 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
   }
 
   Widget _buildSection1GlobalHeader() {
-    final router = ref.watch(outputWindowManagerProvider);
+    final isObsActive = ref.watch(isBroadcastActiveProvider);
+
+    if (!isObsActive) return const SizedBox.shrink();
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: Colors.white10, width: 1)),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          Row(
-            children: [
-              InkWell(
-                onTap: () => ref.read(outputWindowManagerProvider).toggleDisplay('audience'),
-                child: _buildStatusDot('Audience', router.isDisplayActive('audience') ? LumenColors.success : LumenColors.danger),
-              ),
-              const SizedBox(width: 16),
-              InkWell(
-                onTap: () => ref.read(outputWindowManagerProvider).toggleDisplay('stage'),
-                child: _buildStatusDot('Stage', router.isDisplayActive('stage') ? LumenColors.success : LumenColors.danger),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              const Icon(Icons.notifications_none_rounded, color: Colors.white70, size: 20),
-              const SizedBox(width: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: LumenColors.accentAmber,
-                  borderRadius: BorderRadius.circular(12),
+          InkWell(
+            onTap: () {
+              Clipboard.setData(const ClipboardData(text: 'http://localhost:8080/obs'));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('OBS Browser Source URL copied to clipboard!', style: TextStyle(color: Colors.white)),
+                  backgroundColor: LumenColors.success,
+                  duration: Duration(seconds: 2),
                 ),
-                child: const Text('1', style: TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.bold)),
+              );
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: LumenColors.accentBlue.withOpacity(0.2),
+                border: Border.all(color: LumenColors.accentBlue),
+                borderRadius: BorderRadius.circular(6),
               ),
-            ],
+              child: Row(
+                children: const [
+                  Icon(Icons.copy_rounded, color: LumenColors.accentBlue, size: 14),
+                  SizedBox(width: 6),
+                  Text('Copy OBS URL', style: TextStyle(color: LumenColors.accentBlue, fontSize: 11, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildStatusDot(String label, Color color) {
-    return Column(
-      children: [
-        Container(
-          width: 12,
-          height: 12,
-          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-        ),
-        const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.white54, fontSize: 10)),
-      ],
     );
   }
 
@@ -277,6 +402,7 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     final shadowIntensity = ref.watch(presentationShadowIntensityProvider);
 
     String previewText = '';
+    String? referenceText;
 
     if (liveState.content?.type == 'bible') {
       if (liveState.content!.masterSections.isNotEmpty) {
@@ -284,9 +410,22 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
             .replaceAll(RegExp(r'[\r\n]+'), ' ')
             .trim();
+        referenceText = liveState.content!.title;
       }
     } else if (liveState.content != null && liveSlides.isNotEmpty && liveState.slideIndex >= 0 && liveState.slideIndex < liveSlides.length) {
       previewText = liveSlides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
+    }
+
+    String finalPreviewText = previewText.replaceAll(RegExp(r'\[.*?\]'), '').replaceAll('  ', ' ').trim();
+    String? finalPreviewRef = referenceText;
+    final previewTheme = _selectedPreviewScreen == 'obs' ? ref.watch(activeObsThemeProvider) : ref.watch(activeAudienceThemeProvider);
+
+    if (referenceText != null && referenceText.isNotEmpty) {
+      final hasRefLayer = previewTheme.layers.any((l) => l.contentBinding == 'scripture_reference');
+      if (!hasRefLayer) {
+        finalPreviewText = '$referenceText\n$finalPreviewText';
+        finalPreviewRef = null;
+      }
     }
 
     return Padding(
@@ -303,15 +442,19 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             borderRadius: BorderRadius.circular(7),
             child: Stack(
               children: [
-                SlideRenderer(
-                  contentText: previewText,
-                  mediaPath: _currentLiveBgPath,
-                  videoController: _livePreviewController,
-                  fontName: currentFont,
-                  isCompact: true,
-                  fontSize: fontSize,
-                  fontColorValue: fontColor,
-                  shadowIntensity: shadowIntensity,
+                Positioned.fill(
+                  child: SlideRenderer(
+                    contentText: finalPreviewText,
+                    referenceText: finalPreviewRef,
+                    mediaPath: _currentLiveBgPath,
+                    videoController: _livePreviewController,
+                    fontName: currentFont,
+                    isCompact: true,
+                    fontSize: fontSize,
+                    fontColorValue: fontColor,
+                    shadowIntensity: shadowIntensity,
+                    theme: previewTheme,
+                  ),
                 ),
                 Positioned(
                   left: 8,
@@ -491,10 +634,97 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
   }
 
   Widget _buildSection6ActivePalette() {
-    return Expanded(
-      child: _activeTabIndex == 5
-          ? _buildHistoryPalette()
-          : _buildAudioPalette(),
+    if (_activeTabIndex == 5) return Expanded(child: _buildHistoryPalette());
+    if (_activeTabIndex == 4) return Expanded(child: _buildThemePalette());
+    return Expanded(child: _buildAudioPalette());
+  }
+
+  Widget _buildThemePalette() {
+    final themesAsync = ref.watch(savedThemesProvider);
+    final activeAudience = ref.watch(activeAudienceThemeProvider);
+    final activeObs = ref.watch(activeObsThemeProvider);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          color: LumenColors.surfaceElevatedDark,
+          width: double.infinity,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('THEME ROUTING', style: TextStyle(color: Colors.white54, fontSize: 10, letterSpacing: 1.2)),
+              InkWell(
+                onTap: () => ref.invalidate(savedThemesProvider),
+                child: const Icon(Icons.refresh_rounded, color: Colors.white54, size: 14),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: themesAsync.when(
+            data: (themes) {
+              return ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  _buildThemeSelector('Audience Projector', activeAudience, themes, (t) {
+                    ref.read(activeAudienceThemeProvider.notifier).state = t;
+                  }),
+                  const SizedBox(height: 16),
+                  _buildThemeSelector('OBS Broadcast', activeObs, themes, (t) {
+                    ref.read(activeObsThemeProvider.notifier).state = t;
+                  }),
+                ],
+              );
+            },
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (err, stack) => Center(child: Text('Error: $err', style: const TextStyle(color: LumenColors.danger))),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildThemeSelector(String label, PresentationTheme current, List<PresentationTheme> themes, Function(PresentationTheme) onSelect) {
+    final allThemes = <PresentationTheme>[defaultAudienceTheme, defaultObsTheme, ...themes];
+    allThemes.add(current);
+
+    final uniqueThemes = <String, PresentationTheme>{};
+    for (var t in allThemes) {
+      uniqueThemes[t.id] = t;
+    }
+
+    final displayList = uniqueThemes.values.toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: Colors.black45,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: Colors.white10),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<PresentationTheme>(
+              isExpanded: true,
+              dropdownColor: LumenColors.surfaceElevatedDark,
+              value: displayList.firstWhere((t) => t.id == current.id),
+              items: displayList.map((t) => DropdownMenuItem(
+                value: t,
+                child: Text(t.name, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              )).toList(),
+              onChanged: (selected) {
+                if (selected != null) onSelect(selected);
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -602,6 +832,18 @@ class InkOnce extends StatelessWidget {
   final Widget child;
 
   const InkOnce({super.key, required this.onTap, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkOnceCustom(onTap: onTap, child: child);
+  }
+}
+
+class InkOnceCustom extends StatelessWidget {
+  final VoidCallback onTap;
+  final Widget child;
+
+  const InkOnceCustom({super.key, required this.onTap, required this.child});
 
   @override
   Widget build(BuildContext context) {

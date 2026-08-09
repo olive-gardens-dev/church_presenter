@@ -15,6 +15,13 @@ dependencies:
     path: ../song_engine
   bible_engine:
     path: ../bible_engine
+  rendering_engine:
+    path: ../rendering_engine
+  lumen_design:
+    path: ../lumen_design
+
+  desktop_drop: ^0.7.1
+
 
 dev_dependencies:
   flutter_test:

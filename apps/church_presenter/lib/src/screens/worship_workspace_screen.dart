@@ -11,6 +11,8 @@ import 'package:video_player/video_player.dart';
 import '../controllers/worship_controllers.dart';
 import 'package:presentation_engine/presentation_engine.dart';
 import 'package:rendering_engine/rendering_engine.dart';
+import 'package:songs_engine/src/acquisition/content_provider.dart';
+import 'package:songs_engine/src/acquisition/acquisition_orchestrator.dart';
 
 Color _getGlobalSectionColor(String sectionName) {
   final lower = sectionName.toLowerCase();
@@ -37,6 +39,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
 
   bool _isInspectorOpen = false;
   bool _isReflowMode = false;
+  bool _isAcquiring = false;
   int? _hoveredSlideIndex;
 
   VideoPlayerController? _thumbnailController;
@@ -139,6 +142,138 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
     );
   }
 
+  void _showWebSearchDialog() {
+    final TextEditingController webQueryController = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: LumenColors.surfaceElevatedDark,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+        title: const Text('Search Online', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: webQueryController,
+          style: const TextStyle(color: Colors.white, fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'Enter song title...',
+            hintStyle: const TextStyle(color: Colors.white38),
+            filled: true,
+            fillColor: Colors.black26,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
+          ),
+          onSubmitted: (value) {
+            Navigator.pop(context);
+            if (value.trim().isNotEmpty) {
+              _importFromSource(ProviderSourceType.webSearch, AcquisitionQuery(rawQuery: value.trim()));
+            }
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: LumenColors.accentBlue),
+            onPressed: () {
+              Navigator.pop(context);
+              if (webQueryController.text.trim().isNotEmpty) {
+                _importFromSource(ProviderSourceType.webSearch, AcquisitionQuery(rawQuery: webQueryController.text.trim()));
+              }
+            },
+            child: const Text('Search & Import', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showImportMenu() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: LumenColors.surfaceElevatedDark,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+        title: const Text('Acquire Content', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.travel_explore_rounded, color: LumenColors.accentBlue),
+              title: const Text('Search Online', style: TextStyle(color: Colors.white, fontSize: 14)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              hoverColor: Colors.white10,
+              onTap: () {
+                Navigator.pop(context);
+                _showWebSearchDialog();
+              },
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.content_paste_rounded, color: LumenColors.accentBlue),
+              title: const Text('Paste from Clipboard', style: TextStyle(color: Colors.white, fontSize: 14)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              hoverColor: Colors.white10,
+              onTap: () {
+                Navigator.pop(context);
+                _importFromSource(ProviderSourceType.clipboard, const AcquisitionQuery(rawQuery: ''));
+              },
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file_rounded, color: LumenColors.accentBlue),
+              title: const Text('Import Text File', style: TextStyle(color: Colors.white, fontSize: 14)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              hoverColor: Colors.white10,
+              onTap: () async {
+                Navigator.pop(context);
+                FilePickerResult? result = await FilePicker.platform.pickFiles(
+                  type: FileType.custom,
+                  allowedExtensions: ['txt', 'csv'],
+                );
+                if (result != null && result.files.single.path != null) {
+                  _importFromSource(ProviderSourceType.localFile, AcquisitionQuery(rawQuery: result.files.single.path!));
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _importFromSource(ProviderSourceType type, AcquisitionQuery query) async {
+    setState(() => _isAcquiring = true);
+    try {
+      final orchestrator = ref.read(acquisitionOrchestratorProvider);
+      final transientContent = await orchestrator.acquireContent(type, query);
+
+      if (transientContent != null) {
+        setState(() {
+          _isReflowMode = true;
+          _isInspectorOpen = false;
+        });
+        ref.read(activeArrangementIdProvider.notifier).state = null;
+        ref.read(selectedWorshipContentProvider.notifier).state = transientContent;
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No lyrics could be extracted from this source.', style: TextStyle(color: Colors.white)),
+            backgroundColor: LumenColors.error,
+          ),
+        );
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Acquisition failure: $e', style: const TextStyle(color: Colors.white)),
+          backgroundColor: LumenColors.error,
+        ),
+      );
+    } finally {
+      setState(() => _isAcquiring = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<List<ContentMedia>>>(contentMediaProvider, (previous, next) {
@@ -187,12 +322,25 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
       children: [
         _buildGlobalToolbar(),
         Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Stack(
             children: [
-              _buildLibraryPane(),
-              Expanded(child: _buildActionCanvas()),
-              if (_isInspectorOpen && !_isReflowMode) _buildInspectorPane(),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildLibraryPane(),
+                  Expanded(child: _buildActionCanvas()),
+                  if (_isInspectorOpen && !_isReflowMode) _buildInspectorPane(),
+                ],
+              ),
+              if (_isAcquiring)
+                Positioned.fill(
+                  child: Container(
+                    color: Colors.black.withOpacity(0.6),
+                    child: const Center(
+                      child: CircularProgressIndicator(color: LumenColors.accentBlue),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -231,13 +379,15 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                     final shallowContent = contents[index];
                     final isSelected = shallowContent.id == selectedShallowContent?.id;
 
+                    final langText = shallowContent.language == 'Unknown' ? 'General' : shallowContent.language;
+                    final categoryText = shallowContent.metadata.tags.isNotEmpty ? shallowContent.metadata.tags.first : 'Uncategorized';
+
                     return InkWell(
                       onTap: () {
                         setState(() {
                           _isReflowMode = false;
                         });
                         ref.read(activeArrangementIdProvider.notifier).state = null;
-                        // 🚨 Sets the shallow ID, triggering the Deep Fetch automatically
                         ref.read(selectedWorshipContentProvider.notifier).state = shallowContent;
                       },
                       child: Container(
@@ -249,9 +399,19 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(shallowContent.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: GoogleFonts.getFont(currentFont, textStyle: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontSize: 14, fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500))),
+                            Text(
+                                shallowContent.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.getFont(currentFont, textStyle: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontSize: 14, fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500))
+                            ),
                             const SizedBox(height: 4),
-                            Text(shallowContent.language == 'Unknown' ? 'General' : shallowContent.language, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                            Text(
+                              '$langText • $categoryText',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white38, fontSize: 11),
+                            ),
                           ],
                         ),
                       ),
@@ -269,12 +429,11 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   }
 
   Widget _buildActionCanvas() {
-    // 🚨 Watches the DEEP fetch result before rendering the center grid
     final deepContentAsync = ref.watch(activeWorshipContentProvider);
 
     return deepContentAsync.when(
       data: (deepContent) {
-        if (deepContent == null) return const Center(child: Text('Select a song from the library to begin.', style: TextStyle(color: Colors.white38)));
+        if (deepContent == null) return const Center(child: Text('Select a song from the library or import to begin.', style: TextStyle(color: Colors.white38)));
         return Column(
           children: [
             _buildSongCommandBar(deepContent),
@@ -312,6 +471,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   Widget _buildSongCommandBar(WorshipContent content) {
     final activeArrId = ref.watch(activeArrangementIdProvider);
     final currentFont = ref.watch(presentationFontProvider);
+    final filterDataAsync = ref.watch(worshipFilterDataProvider);
+    final existingCategories = filterDataAsync.valueOrNull?['categories']?.where((c) => c != 'All').toList() ?? [];
 
     ContentArrangement? activeArrangement;
     if (activeArrId != 'MASTER_AUTO' && content.arrangements.isNotEmpty) {
@@ -338,7 +499,21 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(content.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: GoogleFonts.getFont(currentFont, textStyle: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700))),
+                Row(
+                  children: [
+                    if (content.isTransient) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(color: LumenColors.accentAmber.withOpacity(0.2), borderRadius: BorderRadius.circular(4), border: Border.all(color: LumenColors.accentAmber)),
+                        child: const Text('UNSAVED', style: TextStyle(color: LumenColors.accentAmber, fontSize: 9, fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(content.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: GoogleFonts.getFont(currentFont, textStyle: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700))),
+                    ),
+                  ],
+                ),
                 Row(
                   children: [
                     Text('Key: ${content.metadata.defaultKey.isEmpty ? '-' : content.metadata.defaultKey}', style: const TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.w500)),
@@ -431,12 +606,110 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                   if (_isReflowMode) ...[
                     _actionIconButton(
                         Icons.save_rounded,
-                        'Save Edits',
+                        content.isTransient ? 'Save to Database' : 'Save Edits',
                         LumenColors.success,
                         isFilled: true,
                         onTap: () async {
-                          await ref.read(worshipContentRepositoryProvider).saveContent(content);
+                          final repo = ref.read(worshipContentRepositoryProvider);
+
+                          if (content.isTransient) {
+                            final existingContents = await repo.getShallowContentList();
+                            final normalizedNewTitle = content.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u0C00-\u0C7F]'), '');
+
+                            WorshipContent? duplicate;
+                            for (var existing in existingContents) {
+                              final normalizedExisting = existing.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u0C00-\u0C7F]'), '');
+                              if (normalizedExisting.isNotEmpty && normalizedNewTitle == normalizedExisting) {
+                                duplicate = existing;
+                                break;
+                              }
+                            }
+
+                            bool proceedWithSave = true;
+
+                            if (duplicate != null) {
+                              if (!mounted) return;
+                              proceedWithSave = await showDialog<bool>(
+                                context: context,
+                                builder: (dialogContext) => AlertDialog(
+                                  backgroundColor: LumenColors.surfaceElevatedDark,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+                                  title: Row(
+                                    children: const [
+                                      Icon(Icons.warning_amber_rounded, color: LumenColors.accentAmber, size: 24),
+                                      SizedBox(width: 8),
+                                      Text('Duplicate Detected', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                                    ],
+                                  ),
+                                  content: Text('A song closely matching "${content.title}" already exists in your library. How would you like to proceed?', style: const TextStyle(color: Colors.white70, fontSize: 14)),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(dialogContext, false),
+                                      child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+                                    ),
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(dialogContext, true),
+                                      child: const Text('Keep Both', style: TextStyle(color: Colors.white)),
+                                    ),
+                                    ElevatedButton(
+                                      style: ElevatedButton.styleFrom(backgroundColor: LumenColors.danger),
+                                      onPressed: () async {
+                                        Navigator.pop(dialogContext, false);
+                                        final mergedContent = content.copyWith(
+                                          id: duplicate!.id,
+                                          isTransient: false,
+                                        );
+                                        await repo.saveContent(mergedContent);
+                                        ref.read(selectedWorshipContentProvider.notifier).state = mergedContent;
+                                        setState(() => _isReflowMode = false);
+                                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Existing song overwritten.', style: TextStyle(color: Colors.white)), backgroundColor: LumenColors.success));
+                                      },
+                                      child: const Text('Overwrite Existing', style: TextStyle(color: Colors.white)),
+                                    ),
+                                  ],
+                                ),
+                              ) ?? false;
+                            }
+
+                            if (proceedWithSave) {
+                              if (!mounted) return;
+                              final metadataResult = await showDialog<_MetadataResult>(
+                                context: context,
+                                builder: (context) => _SaveMetadataDialog(
+                                  initialTitle: duplicate != null ? '${content.title} (Copy)' : content.title,
+                                  existingCategories: existingCategories,
+                                ),
+                              );
+
+                              if (metadataResult != null) {
+                                final finalContent = content.copyWith(
+                                  title: metadataResult.title,
+                                  metadata: content.metadata.copyWith(tags: [metadataResult.category]),
+                                  isTransient: false,
+                                );
+                                await repo.saveContent(finalContent);
+                                ref.invalidate(worshipFilterDataProvider);
+                                ref.read(selectedWorshipContentProvider.notifier).state = finalContent;
+                                setState(() => _isReflowMode = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Song saved to library.', style: TextStyle(color: Colors.white)), backgroundColor: LumenColors.success),
+                                );
+                              }
+                            }
+                            return;
+                          }
+
+                          final finalContent = content.isTransient
+                              ? content.copyWith(isTransient: false)
+                              : content;
+
+                          await repo.saveContent(finalContent);
+                          ref.read(selectedWorshipContentProvider.notifier).state = finalContent;
                           setState(() => _isReflowMode = false);
+
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Song saved to library.', style: TextStyle(color: Colors.white)), backgroundColor: LumenColors.success),
+                          );
                         }
                     ),
                     const SizedBox(width: 8),
@@ -502,7 +775,12 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
       itemCount: slides.length,
       itemBuilder: (context, index) {
         final slide = slides[index];
-        final displayContent = slide.content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
+        final displayContent = slide.content
+            .replaceAll(RegExp(r'<br>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'\[.*?\]'), '')
+            .replaceAll('  ', ' ')
+            .trim();
+
         final sectionColor = _getGlobalSectionColor(slide.sectionName);
 
         final isLive = liveState.content?.id == selectedContent?.id && liveState.slideIndex == index;
@@ -769,6 +1047,9 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
               loading: () => const SizedBox.shrink(), error: (_, __) => const SizedBox.shrink(),
             ),
           ),
+          _buildFilterButton(Icons.add_to_drive_rounded, 'Import', _showImportMenu, isHighlight: true),
+          const SizedBox(width: 8),
+
           _buildFilterButton(Icons.font_download_rounded, currentFont, () => _showSearchablePicker(title: 'Presentation Font', items: _allAvailableFonts, currentValue: currentFont, isFontPicker: true, onSelected: (val) => ref.read(presentationFontProvider.notifier).state = val), isHighlight: true),
           const SizedBox(width: 8),
           Container(
@@ -812,9 +1093,138 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   }
 }
 
-// -----------------------------------------------------------------------------------------
-// PROFESSIONAL ADVANCED COLOR PICKER
-// -----------------------------------------------------------------------------------------
+class _MetadataResult {
+  final String title;
+  final String category;
+  _MetadataResult(this.title, this.category);
+}
+
+class _SaveMetadataDialog extends StatefulWidget {
+  final String initialTitle;
+  final List<String> existingCategories;
+
+  const _SaveMetadataDialog({required this.initialTitle, required this.existingCategories});
+
+  @override
+  State<_SaveMetadataDialog> createState() => _SaveMetadataDialogState();
+}
+
+class _SaveMetadataDialogState extends State<_SaveMetadataDialog> {
+  late TextEditingController _titleController;
+  late TextEditingController _newCategoryController;
+  String _selectedCategory = 'General';
+  bool _isCreatingNewCategory = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController = TextEditingController(text: widget.initialTitle);
+    _newCategoryController = TextEditingController();
+    if (widget.existingCategories.isNotEmpty) {
+      _selectedCategory = widget.existingCategories.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _newCategoryController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: LumenColors.surfaceElevatedDark,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Colors.white10)),
+      title: const Text('Save to Library', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Song Title', style: TextStyle(color: Colors.white54, fontSize: 12)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _titleController,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: Colors.black26,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text('Category', style: TextStyle(color: Colors.white54, fontSize: 12)),
+            const SizedBox(height: 8),
+            if (!_isCreatingNewCategory) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: Colors.black26,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    dropdownColor: LumenColors.surfaceElevatedDark,
+                    value: _selectedCategory,
+                    items: [
+                      ...widget.existingCategories.map((c) => DropdownMenuItem(value: c, child: Text(c, style: const TextStyle(color: Colors.white, fontSize: 14)))),
+                      const DropdownMenuItem(value: 'NEW', child: Text('+ Create New Category...', style: TextStyle(color: LumenColors.accentBlue, fontSize: 14, fontWeight: FontWeight.bold))),
+                    ],
+                    onChanged: (val) {
+                      if (val == 'NEW') {
+                        setState(() => _isCreatingNewCategory = true);
+                      } else if (val != null) {
+                        setState(() => _selectedCategory = val);
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ] else ...[
+              TextField(
+                controller: _newCategoryController,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: 'Enter new category name',
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  filled: true,
+                  fillColor: Colors.black26,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
+                  isDense: true,
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white54, size: 18),
+                    onPressed: () => setState(() => _isCreatingNewCategory = false),
+                  ),
+                ),
+              ),
+            ]
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: LumenColors.accentBlue),
+          onPressed: () {
+            final finalCategory = _isCreatingNewCategory ? _newCategoryController.text.trim() : _selectedCategory;
+            if (_titleController.text.trim().isEmpty || finalCategory.isEmpty) return;
+            Navigator.pop(context, _MetadataResult(_titleController.text.trim(), finalCategory));
+          },
+          child: const Text('Save', style: TextStyle(color: Colors.white)),
+        ),
+      ],
+    );
+  }
+}
+
 class _ProColorPicker extends ConsumerStatefulWidget {
   const _ProColorPicker();
   @override
@@ -858,7 +1268,7 @@ class _ProColorPickerState extends ConsumerState<_ProColorPicker> {
         width: 380,
         padding: const EdgeInsets.all(24),
         child: Column(
-          mainAxisSize: MainAxisSize.min, // FIX: Stops vertical expansion
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -936,9 +1346,6 @@ class _ProColorPickerState extends ConsumerState<_ProColorPicker> {
   }
 }
 
-// -----------------------------------------------------------------------------------------
-// PROFESSIONAL SHADOW CONTROLLER
-// -----------------------------------------------------------------------------------------
 class _ProShadowPicker extends ConsumerWidget {
   const _ProShadowPicker();
 
@@ -953,7 +1360,7 @@ class _ProShadowPicker extends ConsumerWidget {
         width: 320,
         padding: const EdgeInsets.all(24),
         child: Column(
-          mainAxisSize: MainAxisSize.min, // FIX: Stops vertical expansion monstrosity
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -1004,7 +1411,6 @@ class _ProShadowPicker extends ConsumerWidget {
     );
   }
 }
-
 
 class _ArrangementBuilderDialog extends StatefulWidget {
   final WorshipContent content;
@@ -1253,6 +1659,7 @@ class _ReflowEditorPaneState extends ConsumerState<_ReflowEditorPane> {
         type: widget.content.type, language: widget.content.language, createdAt: widget.content.createdAt,
         modifiedAt: widget.content.modifiedAt, metadata: widget.content.metadata,
         masterSections: updatedSections, arrangements: newArrangements,
+        isTransient: widget.content.isTransient,
       );
 
       ref.read(selectedWorshipContentProvider.notifier).state = updatedContent;

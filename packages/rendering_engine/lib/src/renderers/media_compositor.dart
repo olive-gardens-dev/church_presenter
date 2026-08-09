@@ -40,7 +40,7 @@ class MediaCompositor extends StatelessWidget {
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: Colors.white24)),
           ),
-        Container(color: Colors.black.withOpacity(0.4)),
+        Container(color: Colors.black.withOpacity(0)),
       ],
     );
   }

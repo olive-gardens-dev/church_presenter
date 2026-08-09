@@ -21,13 +21,24 @@ class DatabaseProvider {
       databaseFactory = databaseFactoryFfi;
     }
 
-    final docsDir = await getApplicationDocumentsDirectory();
-    final dbPath = join(docsDir.path, 'worship_content_engine.db');
+    // 🚨 THE FIX: Use Application Support Directory instead of Documents
+    final supportDir = await getApplicationSupportDirectory();
+
+    // Build the precise, secure path: ~/Library/Application Support/Olive Presentation/databases/
+    final customDbPath = join(supportDir.path, 'Olive Presentation', 'databases');
+
+    // Ensure the directory actually exists before SQLite tries to write to it
+    final dbDir = Directory(customDbPath);
+    if (!await dbDir.exists()) {
+      await dbDir.create(recursive: true);
+    }
+
+    final dbPath = join(dbDir.path, 'worship_content_engine.db');
 
     return await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 2, // BUMPED TO VERSION 2
+        version: 3, // BUMPED TO VERSION 2
         onCreate: (db, version) async {
           // Runs ONLY if the database does not exist at all
           for (final table in SchemaDefinition.createTables) {
