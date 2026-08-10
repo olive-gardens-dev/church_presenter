@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Manages the secure SQL local persistence layer for all platform configuration.
 class ConfigDbProvider {
@@ -12,8 +14,15 @@ class ConfigDbProvider {
   }
 
   Future<Database> _initDatabase() async {
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, 'lumen_settings.db');
+    // 🚨 THE FIX: Use Application Support Directory instead of getDatabasesPath()
+    final supportDir = await getApplicationSupportDirectory();
+    final customDbDir = Directory(join(supportDir.path, 'ChurchPresenter', 'databases'));
+
+    if (!await customDbDir.exists()) {
+      await customDbDir.create(recursive: true);
+    }
+
+    final path = join(customDbDir.path, 'lumen_settings.db');
 
     return await openDatabase(
       path,

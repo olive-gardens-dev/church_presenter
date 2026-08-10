@@ -9,6 +9,9 @@ class OutputWindowManager extends ChangeNotifier {
   final Map<String, int> _activeWindows = {};
   final Map<String, RenderPayload> _lastPayloads = {};
 
+  // 🚨 BUG 3 FIX: Global State Hydration Cache
+  RenderPayload? _lastDispatchedPayload;
+
   List<Display> availableDisplays = [];
   // Use String for hardware IDs to prevent any Dart int/num type collisions
   final Map<String, String> routingTable = {};
@@ -26,8 +29,13 @@ class OutputWindowManager extends ChangeNotifier {
   Future<dynamic> _handleMainAppMethodCall(MethodCall call, int fromWindowId) async {
     if (call.method == 'request_initial_state') {
       final displayType = call.arguments as String;
+
       if (_lastPayloads.containsKey(displayType)) {
         DesktopMultiWindow.invokeMethod(fromWindowId, 'update_frame', _lastPayloads[displayType]!.toJson());
+      } else if (_lastDispatchedPayload != null) {
+        // 🚨 BUG 3 FIX: If a specific payload hasn't been generated yet, hydrate with the master payload
+        // This ensures late-joining screens immediately display the live content instead of a black screen.
+        DesktopMultiWindow.invokeMethod(fromWindowId, 'update_frame', _lastDispatchedPayload!.toJson());
       }
     }
   }
@@ -99,7 +107,16 @@ class OutputWindowManager extends ChangeNotifier {
     // FIX: Removed Dart's unreliable setFrame math entirely. Swift will snap it to the hardware automatically.
     final windowCtrl = WindowController.fromWindowId(windowId);
     windowCtrl.show();
+
+    // 🚨 BUG 3 FIX: Aggressive State Hydration
+    // In case the window is already initialized and just moved/reassigned, force a state push instantly.
+    if (_lastPayloads.containsKey(displayType)) {
+      DesktopMultiWindow.invokeMethod(windowId, 'update_frame', _lastPayloads[displayType]!.toJson());
+    } else if (_lastDispatchedPayload != null) {
+      DesktopMultiWindow.invokeMethod(windowId, 'update_frame', _lastDispatchedPayload!.toJson());
+    }
   }
+
   Future<void> _closeWindow(String displayType) async {
     final windowId = _activeWindows[displayType];
     if (windowId != null) {
@@ -110,6 +127,8 @@ class OutputWindowManager extends ChangeNotifier {
 
   Future<void> dispatchPayload(String displayType, RenderPayload payload) async {
     _lastPayloads[displayType] = payload;
+    _lastDispatchedPayload = payload; // 🚨 BUG 3 FIX: Maintain the global master payload
+
     final windowId = _activeWindows[displayType];
     if (windowId != null) {
       DesktopMultiWindow.invokeMethod(windowId, 'update_frame', payload.toJson());

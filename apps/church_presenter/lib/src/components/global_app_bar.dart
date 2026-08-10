@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart'; // 🚨 ADDED: Required for Cupertino (Apple) Icons
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lumen_design/lumen_design.dart';
 import 'package:configuration_engine/configuration_engine.dart';
@@ -12,18 +13,7 @@ import '../../command_center_panel.dart';
 import '../../src/controllers/worship_controllers.dart';
 import '../../src/controllers/bible_controllers.dart';
 import 'package:flutter/services.dart';
-
-
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:lumen_design/lumen_design.dart';
-import 'package:configuration_engine/configuration_engine.dart';
-import 'package:output_engine/output_engine.dart';
-import 'package:presentation_engine/presentation_engine.dart';
-import 'package:rendering_engine/rendering_engine.dart';
-import 'package:broadcast_engine/broadcast_engine.dart'; // 🚨 FIX: Brought back the OBS engine
-
-
+import 'package:broadcast_engine/broadcast_engine.dart';
 
 class GlobalAppBar extends ConsumerWidget {
   const GlobalAppBar({super.key});
@@ -87,7 +77,7 @@ class GlobalAppBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final currentNavIndex = ref.watch(workspaceNavigationProvider);
     final router = ref.watch(outputWindowManagerProvider);
-    final isObsActive = ref.watch(isBroadcastActiveProvider); // 🚨 FIX: Watch OBS State
+    final isObsActive = ref.watch(isBroadcastActiveProvider);
 
     return Container(
       height: 76,
@@ -108,7 +98,7 @@ class GlobalAppBar extends ConsumerWidget {
           // ZONE 2: Search, Studio & Config
           // ==========================================
           _buildCircleButton(
-            icon: Icons.search_rounded,
+            icon: CupertinoIcons.search,
             label: 'Search',
             onTap: () {},
           ),
@@ -116,13 +106,13 @@ class GlobalAppBar extends ConsumerWidget {
 
           _buildPillGroup([
             _PillItem(
-              icon: Icons.design_services_rounded,
+              icon: CupertinoIcons.paintbrush,
               label: 'Studio',
               isActive: false,
               onTap: () => _openStudio(context, ref),
             ),
             _PillItem(
-              icon: Icons.tune_rounded,
+              icon: CupertinoIcons.slider_horizontal_3,
               label: 'Config',
               isActive: false,
               onTap: () {},
@@ -136,31 +126,31 @@ class GlobalAppBar extends ConsumerWidget {
           // ==========================================
           _buildPillGroup([
             _PillItem(
-              icon: Icons.home_rounded,
+              icon: CupertinoIcons.house,
               label: 'Home',
               isActive: currentNavIndex == 0,
               onTap: () => ref.read(workspaceNavigationProvider.notifier).state = 0,
             ),
             _PillItem(
-              icon: Icons.menu_book_rounded,
+              icon: CupertinoIcons.book,
               label: 'Bible',
               isActive: currentNavIndex == 1,
               onTap: () => ref.read(workspaceNavigationProvider.notifier).state = 1,
             ),
             _PillItem(
-              icon: Icons.music_note_rounded,
+              icon: CupertinoIcons.music_note,
               label: 'Songs',
               isActive: currentNavIndex == 2,
               onTap: () => ref.read(workspaceNavigationProvider.notifier).state = 2,
             ),
             _PillItem(
-              icon: Icons.photo_library_rounded,
+              icon: CupertinoIcons.photo,
               label: 'Media',
               isActive: currentNavIndex == 3,
               onTap: () => ref.read(workspaceNavigationProvider.notifier).state = 3,
             ),
             _PillItem(
-              icon: Icons.slideshow_rounded,
+              icon: CupertinoIcons.play_rectangle,
               label: 'Present',
               isActive: currentNavIndex == 4,
               onTap: () => ref.read(workspaceNavigationProvider.notifier).state = 4,
@@ -173,10 +163,9 @@ class GlobalAppBar extends ConsumerWidget {
           // ZONE 4: Output Commands & Status
           // ==========================================
 
-          // 🚨 FIX: Re-wired Live OBS Button
           _buildIconSquircle(
             'Live',
-            Icons.cell_tower_rounded, // Antenna Icon
+            CupertinoIcons.antenna_radiowaves_left_right,
             isObsActive ? LumenColors.success : Colors.white54,
                 () async {
               final server = ref.read(broadcastServerProvider);
@@ -209,7 +198,6 @@ class GlobalAppBar extends ConsumerWidget {
           ),
           const SizedBox(width: 8),
 
-          // 🚨 FIX: Added Musicians and fixed hollow red / solid green rules
           _buildRingSquircle(
               'Audience',
               router.isDisplayActive('audience'),
@@ -231,7 +219,7 @@ class GlobalAppBar extends ConsumerWidget {
 
           _buildIconSquircle(
             'Status',
-            Icons.notifications_rounded, // Bell icon
+            CupertinoIcons.bell,
             Colors.white,
                 () {},
           ),
@@ -265,7 +253,7 @@ class GlobalAppBar extends ConsumerWidget {
     );
   }
 
-  /// 🚨 NEW: Builds squircle buttons specifically for icons (Live, Status)
+  /// Builds squircle buttons specifically for icons (Live, Status)
   Widget _buildIconSquircle(String label, IconData icon, Color iconColor, VoidCallback onTap) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -291,7 +279,7 @@ class GlobalAppBar extends ConsumerWidget {
     );
   }
 
-  /// 🚨 NEW: Builds the strict Hollow Red (disabled) / Solid Green (enabled) status squircles
+  /// Builds the strict Hollow Red (disabled) / Solid Green (enabled) status squircles
   Widget _buildRingSquircle(String label, bool isActive, VoidCallback onTap) {
     return Column(
       mainAxisSize: MainAxisSize.min,

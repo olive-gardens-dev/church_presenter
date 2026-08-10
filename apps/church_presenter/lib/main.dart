@@ -47,7 +47,20 @@ void main(List<String> args) async {
     }
   }
 
+  // 🚨 FIX: Force the main application window to maximize on launch
   await windowManager.ensureInitialized();
+  WindowOptions windowOptions = const WindowOptions(
+    title: 'Olive Presentation',
+    center: true,
+    skipTaskbar: false,
+  );
+
+  await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.show();
+    await windowManager.focus();
+    await windowManager.maximize(); // This forces it to take up the whole screen
+  });
+
   runApp(
     const ProviderScope(
       child: ChurchPresenterApp(),
@@ -147,8 +160,8 @@ class PresenterDashboardScreen extends ConsumerWidget {
       case 4:
         return const PresentationWorkspaceScreen();
 
-      // case 4:
-      //   return const ThemeDesignerScreen();
+    // case 4:
+    //   return const ThemeDesignerScreen();
       default:
         return const SizedBox.shrink();
     }

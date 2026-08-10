@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 typedef CentralLogger = void Function(String message, [Object? error, StackTrace? stackTrace]);
@@ -23,18 +24,20 @@ class DatabaseProvider {
   }
 
   Future<Database> _initAndOpenDatabase(String dbFileName) async {
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, dbFileName);
+    // 🚨 THE FIX: Use Application Support Directory instead of getDatabasesPath()
+    final supportDir = await getApplicationSupportDirectory();
+    final customDbDir = Directory(join(supportDir.path, 'ChurchPresenter', 'databases'));
 
+    if (!await customDbDir.exists()) {
+      await customDbDir.create(recursive: true);
+    }
+
+    final path = join(customDbDir.path, dbFileName);
     final exists = await databaseExists(path);
 
     if (!exists) {
       try {
-        await Directory(dirname(path)).create(recursive: true);
-
         final assetPath = 'packages/bible_engine/assets/databases/$dbFileName';
-
-        // 🚨 NEW: Explicitly print the target path to easily identify missing assets
         print('Attempting to mount asset: $assetPath');
 
         final ByteData data = await rootBundle.load(assetPath);
@@ -43,7 +46,6 @@ class DatabaseProvider {
         await File(path).writeAsBytes(bytes, flush: true);
       } catch (e, stackTrace) {
         logger?.call('File System Exception: Failed to copy database $dbFileName', e, stackTrace);
-        // 🚨 NEW: Error message points to the exact problem (missing from pubspec or case mismatch)
         throw Exception('Initialization Error: rootBundle could not find packages/bible_engine/assets/databases/$dbFileName. Verify pubspec.yaml and case sensitivity.');
       }
     }

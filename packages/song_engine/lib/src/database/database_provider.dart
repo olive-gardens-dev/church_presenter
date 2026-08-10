@@ -21,11 +21,11 @@ class DatabaseProvider {
       databaseFactory = databaseFactoryFfi;
     }
 
-    // 🚨 THE FIX: Use Application Support Directory instead of Documents
+    // 🚨 THE FIX: Standardized pathing to match Bible and Config engines
     final supportDir = await getApplicationSupportDirectory();
 
-    // Build the precise, secure path: ~/Library/Application Support/Olive Presentation/databases/
-    final customDbPath = join(supportDir.path, 'Olive Presentation', 'databases');
+    // Build the precise, secure path: ~/Library/Application Support/ChurchPresenter/databases/
+    final customDbPath = join(supportDir.path, 'ChurchPresenter', 'databases');
 
     // Ensure the directory actually exists before SQLite tries to write to it
     final dbDir = Directory(customDbPath);
@@ -38,7 +38,7 @@ class DatabaseProvider {
     return await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 3, // BUMPED TO VERSION 2
+        version: 3,
         onCreate: (db, version) async {
           // Runs ONLY if the database does not exist at all
           for (final table in SchemaDefinition.createTables) {

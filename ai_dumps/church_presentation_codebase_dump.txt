@@ -97581,7 +97581,7 @@ class _ServiceTimelinePanelState extends State<ServiceTimelinePanel> {
 FILE: /Users/lefiponnur/Developer/church_platform/apps/church_presenter/lib/command_center_panel.dart
 RELATIVE: apps/church_presenter/lib/command_center_panel.dart
 LANGUAGE: dart
-SIZE: 32363 bytes
+SIZE: 32178 bytes
 ================================================================================
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -97800,59 +97800,45 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     });
   }
 
-  void _handleMediaChange(List<ContentMedia>? mediaList) {
-    if (mediaList == null) return;
+  @override
+  Widget build(BuildContext context) {
+    // 🚨 THE DEFINITIVE FIX: Declarative State Synchronization
+    // Instead of relying on fragile listeners that fail if the tab is inactive,
+    // we explicitly WATCH the media provider. This forces the Command Center to
+    // evaluate the media path the instant it changes.
+    final liveMediaAsync = ref.watch(liveContentMediaProvider);
+    final bgMedia = liveMediaAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
+    final targetPath = bgMedia?.filePath;
 
-    final bgMedia = mediaList.where((m) => m.isBackground).firstOrNull;
-    final newPath = bgMedia?.filePath;
-
-    if (newPath != _currentLiveBgPath) {
-      _currentLiveBgPath = newPath;
+    // If the path Riverpod sees doesn't match our local controller, sync them instantly!
+    if (targetPath != _currentLiveBgPath) {
+      _currentLiveBgPath = targetPath;
 
       if (_livePreviewController != null) {
-        final oldController = _livePreviewController!;
-        oldController.pause().then((_) => oldController.dispose());
+        _livePreviewController!.pause();
+        _livePreviewController!.dispose();
         _livePreviewController = null;
       }
 
-      if (newPath != null) {
-        final lower = newPath.toLowerCase();
+      if (targetPath != null) {
+        final lower = targetPath.toLowerCase();
         if (lower.endsWith('.mp4') || lower.endsWith('.m4v') || lower.endsWith('.mov')) {
-          _livePreviewController = VideoPlayerController.file(File(newPath))
+          _livePreviewController = VideoPlayerController.file(File(targetPath))
             ..initialize().then((_) {
               if (mounted) {
                 _livePreviewController!.setLooping(true);
                 _livePreviewController!.play();
-                setState(() {});
+                setState(() {}); // Force repaint once video is ready
               }
             }).catchError((_) {
               if (mounted) setState(() {});
             });
-        } else {
-          if (mounted) setState(() {});
         }
-      } else {
-        if (mounted) setState(() {});
       }
 
-      _dispatchToProjectors();
+      // Dispatch the new path to projectors immediately, outside the build phase
+      Future.microtask(() => _dispatchToProjectors());
     }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // 🚨 FIX: Manually read and evaluate the initial state immediately during build
-    // This replaces the invalid `fireImmediately: true` parameter
-    final initialMediaAsync = ref.read(liveContentMediaProvider);
-    if (initialMediaAsync is AsyncData) {
-      if (_currentLiveBgPath == null && initialMediaAsync.value != null && initialMediaAsync.value!.isNotEmpty) {
-        Future.microtask(() => _handleMediaChange(initialMediaAsync.value));
-      }
-    }
-
-    ref.listen<AsyncValue<List<ContentMedia>>>(liveContentMediaProvider, (previous, next) {
-      next.whenData((mediaList) => _handleMediaChange(mediaList));
-    });
 
     ref.listen(livePresentationProvider, (_, __) => _dispatchToProjectors());
     ref.listen(liveGeneratedSlidesProvider, (_, __) => _dispatchToProjectors());
@@ -98041,17 +98027,19 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             borderRadius: BorderRadius.circular(7),
             child: Stack(
               children: [
-                SlideRenderer(
-                  contentText: finalPreviewText,
-                  referenceText: finalPreviewRef,
-                  mediaPath: _currentLiveBgPath,
-                  videoController: _livePreviewController,
-                  fontName: currentFont,
-                  isCompact: true,
-                  fontSize: fontSize,
-                  fontColorValue: fontColor,
-                  shadowIntensity: shadowIntensity,
-                  theme: previewTheme,
+                Positioned.fill(
+                  child: SlideRenderer(
+                    contentText: finalPreviewText,
+                    referenceText: finalPreviewRef,
+                    mediaPath: _currentLiveBgPath,
+                    videoController: _livePreviewController,
+                    fontName: currentFont,
+                    isCompact: true,
+                    fontSize: fontSize,
+                    fontColorValue: fontColor,
+                    shadowIntensity: shadowIntensity,
+                    theme: previewTheme,
+                  ),
                 ),
                 Positioned(
                   left: 8,
@@ -99916,9 +99904,10 @@ final translationMetadataProvider = FutureProvider.family<BibleTranslation, Stri
 FILE: /Users/lefiponnur/Developer/church_platform/apps/church_presenter/lib/src/screens/bible_workspace_screen.dart
 RELATIVE: apps/church_presenter/lib/src/screens/bible_workspace_screen.dart
 LANGUAGE: dart
-SIZE: 64801 bytes
+SIZE: 66750 bytes
 ================================================================================
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -99991,6 +99980,8 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _jumpDebounce;
 
+  final Map<int, GlobalKey> _verseKeys = {};
+
   final Set<String> _downloadedFonts = {'Roboto', 'Open Sans', 'Noto Sans Telugu'};
   late final List<String> _allAvailableFonts;
 
@@ -100031,20 +100022,86 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // 🚨 THE PRESENTATION ADAPTER
+  // 🚨 THE FIX: Bi-Directional Recursive Search-and-Scroll Engine
+  // ---------------------------------------------------------------------------
+  Future<void> _scrollToActiveVerse() async {
+    if (!_scrollController.hasClients) return;
+
+    // Step 1: Find the closest verse we currently have in the tree to determine direction
+    int closestBuiltIndex = 0;
+    int smallestDiff = 9999;
+
+    for (var index in _verseKeys.keys) {
+      if (_verseKeys[index]?.currentContext != null) {
+        int diff = (index - _activeVerseIndex).abs();
+        if (diff < smallestDiff) {
+          smallestDiff = diff;
+          closestBuiltIndex = index;
+        }
+      }
+    }
+
+    // Determine direction: are we searching up or down?
+    bool searchDown = _activeVerseIndex > closestBuiltIndex;
+
+    await _scrollUntilFound(_activeVerseIndex, 0, searchDown);
+  }
+
+  Future<void> _scrollUntilFound(int targetIndex, int attempts, bool searchDown) async {
+    // Failsafe to prevent infinite loops
+    if (attempts > 50) return;
+
+    final key = _verseKeys[targetIndex];
+
+    // If the widget is finally in the tree, snap to it!
+    if (key != null && key.currentContext != null) {
+      await Scrollable.ensureVisible(
+        key.currentContext!,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOutCubic,
+        alignment: 0.1, // Small top padding
+      );
+      return;
+    }
+
+    // If the widget is NOT in the tree yet, scroll in the correct direction to force it to build
+    final double maxScroll = _scrollController.position.maxScrollExtent;
+    final double currentScroll = _scrollController.offset;
+
+    // We reached a boundary and couldn't find it
+    if (searchDown && currentScroll >= maxScroll) return;
+    if (!searchDown && currentScroll <= 0) return;
+
+    // Jump by ~800 pixels (roughly 8-10 verses) in the required direction
+    double nextScroll;
+    if (searchDown) {
+      nextScroll = math.min(currentScroll + 800, maxScroll);
+    } else {
+      nextScroll = math.max(currentScroll - 800, 0.0);
+    }
+
+    _scrollController.jumpTo(nextScroll);
+
+    // Wait one exact frame for the ListView to render the newly exposed widgets
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _scrollUntilFound(targetIndex, attempts + 1, searchDown);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // THE PRESENTATION ADAPTER
   // ---------------------------------------------------------------------------
   String _generateVerseId(Scripture scripture, String translationId) {
     return 'BIBLE_${translationId}_${scripture.bookNum}_${scripture.chapterNum}_${scripture.verseNum}';
   }
+
   void _fireVerseToProjectors(Scripture scripture, String translationId) {
     final uniqueId = _generateVerseId(scripture, translationId);
 
-    // FORCE SINGLE SLIDE: Destroy all structural formatting and legacy delimiters
-    // before the Song Engine slide-splitter processes the payload.
     final sanitizedText = scripture.text
-        .replaceAll(RegExp(r'<[^>]*>'), '') // Strip HTML tags
-        .replaceAll(RegExp(r'[\r\n]+'), ' ') // Convert line breaks to spaces
-        .replaceAll(RegExp(r'\s{2,}'), ' ') // Normalize spacing
+        .replaceAll(RegExp(r'<[^>]*>'), '')
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
 
     final content = WorshipContent(
@@ -100061,7 +100118,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
           id: uniqueId,
           type: 'verse',
           name: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
-          contentRaw: sanitizedText, // Inject the flattened string
+          contentRaw: sanitizedText,
           sortOrder: 0,
           repeatCount: 1,
         )
@@ -100071,6 +100128,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
     ref.read(livePresentationProvider.notifier).goLive(content, 0, null);
   }
+
   // void _fireVerseToProjectors(Scripture scripture, String translationId) {
   //   final uniqueId = _generateVerseId(scripture, translationId);
   //
@@ -100096,7 +100154,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   //     arrangements: [],
   //   );
   //
-  //   // Bypasses App Nap and fires instantly to the hardware projectors
   //   ref.read(livePresentationProvider.notifier).goLive(content, 0, null);
   // }
 
@@ -100117,7 +100174,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
         final bookNames = navMetadata.bookNames;
         String query = value.trim();
 
-        // Matches space-delimited structural coordinates: [Book] [Chapter] [Verse (optional)]
         final regex = RegExp(r'^(\d?\s*[a-zA-Z\s]+?)\s+(\d+)(?:[\s:]+(\d+))?$');
         final match = regex.firstMatch(query);
 
@@ -100143,6 +100199,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                 _selectedBookNum = foundBookNum;
                 _selectedChapter = chapter;
                 _activeVerseIndex = verse - 1 < 0 ? 0 : verse - 1;
+              });
+
+              // Kick off the auto-scroll engine
+              Future.delayed(const Duration(milliseconds: 100), () {
+                _scrollToActiveVerse();
               });
 
               ref.read(bibleSearchControllerProvider.notifier).updateQuery('');
@@ -100281,9 +100342,10 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
     final searchState = ref.watch(bibleSearchControllerProvider);
     final navLanguage = ref.watch(navigationLanguageProvider);
 
-    // Wire up global styling from the presentation controllers
     final currentFont = ref.watch(presentationFontProvider);
     final fontSize = ref.watch(presentationFontSizeProvider);
+
+    // We still read the font color to paint the palette icon below
     final fontColor = Color(ref.watch(presentationFontColorProvider));
 
     return Container(
@@ -100373,7 +100435,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
           const Spacer(),
 
-          // Typography Styling Injection
           _buildFilterButton(Icons.font_download_rounded, currentFont, _showFontPicker, isHighlight: true),
           const SizedBox(width: 8),
 
@@ -100477,12 +100538,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
   }
 
   Widget _buildInspectorPane() {
-    // 🚨 FIX: Read the async value correctly
     final globalBgAsync = ref.watch(globalBibleBgProvider);
     final globalBg = globalBgAsync.valueOrNull;
 
     final activeTranslation = ref.watch(activeTranslationProvider);
-    final routing = ref.watch(scriptureRoutingProvider); // 🚨 Routing state
+    final routing = ref.watch(scriptureRoutingProvider);
 
     final request = ChapterRequest(translationId: activeTranslation, bookNum: _selectedBookNum, chapterNum: _selectedChapter);
     final chapterAsync = ref.watch(bibleChapterProvider(request));
@@ -100531,14 +100591,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                   value: globalBg != null ? globalBg.split('/').last : 'None (Black Screen)',
                   isActive: globalBg != null,
                   onTap: () async {
-                    // import 'package:file_picker/file_picker.dart'; // Just ensuring it's available
                     FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.media);
                     if (result != null && result.files.single.path != null) {
-                      // 🚨 FIX: Call the AsyncNotifier method to save to disk
                       ref.read(globalBibleBgProvider.notifier).setBackground(result.files.single.path!);
                     }
                   },
-                  // 🚨 FIX: Call the AsyncNotifier method to clear from disk
                   onClear: globalBg != null ? () => ref.read(globalBibleBgProvider.notifier).clearBackground() : null,
                 ),
 
@@ -100584,7 +100641,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
                 const Divider(color: Colors.white10, height: 32),
 
-                // 🚨 NEW: Output Routing UI Toggles
                 const Text('DISPLAY ROUTING', style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
                 const SizedBox(height: 12),
                 SwitchListTile(
@@ -100945,7 +101001,10 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
     final activeTranslation = ref.watch(activeTranslationProvider);
     final fontName = ref.watch(presentationFontProvider);
-    final fontColor = Color(ref.watch(presentationFontColorProvider));
+
+    // 🚨 FIX: Decoupled UI from physical projection color.
+    // The workspace will ALWAYS use standard white UI text so it never becomes invisible.
+    const fontColor = Colors.white;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -101035,7 +101094,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                               softWrap: true,
                               style: GoogleFonts.getFont(
                                   fontName,
-                                  textStyle: TextStyle(
+                                  textStyle: const TextStyle( // 🚨 FIX applied here
                                     color: fontColor,
                                     fontSize: 18,
                                     fontWeight: FontWeight.w500,
@@ -101066,7 +101125,9 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
     final activeTranslation = ref.watch(activeTranslationProvider);
     final metadataAsync = ref.watch(translationMetadataProvider(activeTranslation));
     final fontName = ref.watch(presentationFontProvider);
-    final fontColor = Color(ref.watch(presentationFontColorProvider));
+
+    // 🚨 FIX: Decoupled UI from physical projection color.
+    const fontColor = Colors.white;
 
     final request = ChapterRequest(
       translationId: activeTranslation,
@@ -101112,13 +101173,17 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
               }
 
               return ListView.separated(
+                controller: _scrollController,
                 itemCount: verses.length,
                 separatorBuilder: (context, index) => const SizedBox(height: 12),
                 itemBuilder: (context, index) {
                   final scripture = verses[index];
                   final isLive = index == _activeVerseIndex;
 
+                  final key = _verseKeys.putIfAbsent(index, () => GlobalKey());
+
                   return GestureDetector(
+                    key: key,
                     onTap: () {
                       setState(() => _activeVerseIndex = index);
                       _fireVerseToProjectors(scripture, activeTranslation);
@@ -101168,7 +101233,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                               softWrap: true,
                               style: GoogleFonts.getFont(
                                   fontName,
-                                  textStyle: TextStyle(
+                                  textStyle: const TextStyle( // 🚨 FIX applied here
                                     color: fontColor,
                                     fontSize: 18,
                                     fontWeight: FontWeight.w500,
@@ -101327,9 +101392,6 @@ class _ProColorPickerState extends ConsumerState<_ProColorPicker> {
   }
 }
 
-// -----------------------------------------------------------------------------------------
-// PROFESSIONAL SHADOW CONTROLLER
-// -----------------------------------------------------------------------------------------
 class _ProShadowPicker extends ConsumerWidget {
   const _ProShadowPicker();
 
@@ -107097,6 +107159,16 @@ include: package:flutter_lints/flutter.yaml
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options
+
+================================================================================
+FILE: /Users/lefiponnur/Developer/church_platform/packages/configuration_engine/devtools_options.yaml
+RELATIVE: packages/configuration_engine/devtools_options.yaml
+LANGUAGE: yaml
+SIZE: 184 bytes
+================================================================================
+description: This file stores settings for Dart & Flutter DevTools.
+documentation: https://docs.flutter.dev/tools/devtools/extensions#configure-extension-enablement-states
+extensions:
 
 ================================================================================
 FILE: /Users/lefiponnur/Developer/church_platform/packages/configuration_engine/lib/configuration_engine.dart

@@ -13,6 +13,10 @@ import 'package:broadcast_engine/broadcast_engine.dart';
 import 'src/controllers/worship_controllers.dart';
 import 'src/controllers/bible_controllers.dart';
 
+// 🚨 BUG 5 FIX: Import the global tab navigation provider and the Quick Jump Signal
+import 'main.dart' show workspaceNavigationProvider;
+import 'src/screens/bible_workspace_screen.dart' show bibleQuickJumpSignalProvider;
+
 final defaultAudienceTheme = PresentationTheme(
   id: 'default_audience',
   name: 'Default Audience Theme',
@@ -83,6 +87,44 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
   String? _currentLiveBgPath;
   String _lastDispatchedJson = '';
 
+  String _localIpAddress = 'localhost';
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchLocalIpAddress();
+  }
+
+  Future<void> _fetchLocalIpAddress() async {
+    try {
+      final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (var interface in interfaces) {
+        if (interface.name.contains('en') || interface.name.contains('wlan') || interface.name.contains('eth')) {
+          for (var addr in interface.addresses) {
+            if (!addr.isLoopback) {
+              if (mounted) {
+                setState(() => _localIpAddress = addr.address);
+              }
+              return;
+            }
+          }
+        }
+      }
+      for (var interface in interfaces) {
+        for (var addr in interface.addresses) {
+          if (!addr.isLoopback) {
+            if (mounted) {
+              setState(() => _localIpAddress = addr.address);
+            }
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      // Failsafe fallback to localhost
+    }
+  }
+
   @override
   void dispose() {
     _livePreviewController?.pause().then((_) => _livePreviewController?.dispose());
@@ -97,6 +139,10 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     final fontColor = ref.read(presentationFontColorProvider);
     final shadowIntensity = ref.read(presentationShadowIntensityProvider);
     final router = ref.read(outputWindowManagerProvider);
+
+    final liveMediaAsync = ref.read(liveContentMediaProvider);
+    final bgMedia = liveMediaAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
+    final physicalMediaPath = bgMedia?.filePath;
 
     final audienceTheme = ref.read(activeAudienceThemeProvider);
     final obsTheme = ref.read(activeObsThemeProvider);
@@ -156,7 +202,7 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     final audiencePayload = RenderPayload(
       contentText: finalAudienceText,
       referenceText: finalAudienceRef,
-      mediaPath: _currentLiveBgPath,
+      mediaPath: physicalMediaPath,
       isBlack: liveState.isBlack,
       theme: audienceTheme.toMap(),
       fontName: currentFont,
@@ -180,7 +226,7 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
     final stagePayload = RenderPayload(
       contentText: finalStageText,
       referenceText: finalStageRef,
-      mediaPath: _currentLiveBgPath,
+      mediaPath: physicalMediaPath,
       isBlack: liveState.isBlack,
       theme: audienceTheme.toMap(),
       fontName: currentFont,
@@ -217,15 +263,10 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
 
   @override
   Widget build(BuildContext context) {
-    // 🚨 THE DEFINITIVE FIX: Declarative State Synchronization
-    // Instead of relying on fragile listeners that fail if the tab is inactive,
-    // we explicitly WATCH the media provider. This forces the Command Center to
-    // evaluate the media path the instant it changes.
     final liveMediaAsync = ref.watch(liveContentMediaProvider);
     final bgMedia = liveMediaAsync.valueOrNull?.where((m) => m.isBackground).firstOrNull;
     final targetPath = bgMedia?.filePath;
 
-    // If the path Riverpod sees doesn't match our local controller, sync them instantly!
     if (targetPath != _currentLiveBgPath) {
       _currentLiveBgPath = targetPath;
 
@@ -242,19 +283,21 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             ..initialize().then((_) {
               if (mounted) {
                 _livePreviewController!.setLooping(true);
-                _livePreviewController!.play();
-                setState(() {}); // Force repaint once video is ready
+                _livePreviewController!.setVolume(0.0);
+                setState(() {
+                  _livePreviewController!.play();
+                });
               }
             }).catchError((_) {
               if (mounted) setState(() {});
             });
         }
+      } else {
+        if (mounted) setState(() {});
       }
-
-      // Dispatch the new path to projectors immediately, outside the build phase
-      Future.microtask(() => _dispatchToProjectors());
     }
 
+    ref.listen(liveContentMediaProvider, (_, __) => _dispatchToProjectors());
     ref.listen(livePresentationProvider, (_, __) => _dispatchToProjectors());
     ref.listen(liveGeneratedSlidesProvider, (_, __) => _dispatchToProjectors());
     ref.listen(presentationFontProvider, (_, __) => _dispatchToProjectors());
@@ -298,12 +341,12 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
         children: [
           InkWell(
             onTap: () {
-              Clipboard.setData(const ClipboardData(text: 'http://localhost:8080/obs'));
+              Clipboard.setData(ClipboardData(text: 'http://$_localIpAddress:8080/obs'));
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('OBS Browser Source URL copied to clipboard!', style: TextStyle(color: Colors.white)),
+                SnackBar(
+                  content: Text('OBS URL Copied: http://$_localIpAddress:8080/obs', style: const TextStyle(color: Colors.white)),
                   backgroundColor: LumenColors.success,
-                  duration: Duration(seconds: 2),
+                  duration: const Duration(seconds: 3),
                 ),
               );
             },
@@ -416,14 +459,32 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
       previewText = liveSlides[liveState.slideIndex].content.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n').trim();
     }
 
-    String finalPreviewText = previewText.replaceAll(RegExp(r'\[.*?\]'), '').replaceAll('  ', ' ').trim();
-    String? finalPreviewRef = referenceText;
-    final previewTheme = _selectedPreviewScreen == 'obs' ? ref.watch(activeObsThemeProvider) : ref.watch(activeAudienceThemeProvider);
+    String stageText = previewText;
+    String cleanText = previewText.replaceAll(RegExp(r'\[.*?\]'), '').replaceAll('  ', ' ').trim();
 
-    if (referenceText != null && referenceText.isNotEmpty) {
-      final hasRefLayer = previewTheme.layers.any((l) => l.contentBinding == 'scripture_reference');
-      if (!hasRefLayer) {
-        finalPreviewText = '$referenceText\n$finalPreviewText';
+    String finalPreviewText = cleanText;
+    String? finalPreviewRef = referenceText;
+    PresentationTheme previewTheme = ref.watch(activeAudienceThemeProvider);
+
+    String? previewMediaPath = _currentLiveBgPath;
+    VideoPlayerController? previewVideoController = _livePreviewController;
+
+    if (_selectedPreviewScreen == 'obs') {
+      finalPreviewText = cleanText;
+      previewTheme = ref.watch(activeObsThemeProvider);
+      previewMediaPath = null;
+      previewVideoController = null;
+    } else if (_selectedPreviewScreen == 'audience') {
+      finalPreviewText = cleanText;
+      previewTheme = ref.watch(activeAudienceThemeProvider);
+    } else {
+      finalPreviewText = stageText;
+      previewTheme = ref.watch(activeAudienceThemeProvider);
+    }
+
+    if (finalPreviewRef != null && finalPreviewRef.isNotEmpty) {
+      if (!previewTheme.layers.any((l) => l.contentBinding == 'scripture_reference')) {
+        finalPreviewText = '$finalPreviewRef\n$finalPreviewText';
         finalPreviewRef = null;
       }
     }
@@ -442,20 +503,75 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             borderRadius: BorderRadius.circular(7),
             child: Stack(
               children: [
+
+                if (_selectedPreviewScreen == 'obs')
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _CheckerboardPainter(),
+                    ),
+                  ),
+
+                if (previewVideoController != null && previewVideoController.value.isInitialized)
+                  Positioned.fill(
+                    child: SizedBox.expand(
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: SizedBox(
+                          width: previewVideoController.value.size.width,
+                          height: previewVideoController.value.size.height,
+                          child: VideoPlayer(previewVideoController),
+                        ),
+                      ),
+                    ),
+                  ),
+
                 Positioned.fill(
                   child: SlideRenderer(
                     contentText: finalPreviewText,
                     referenceText: finalPreviewRef,
-                    mediaPath: _currentLiveBgPath,
-                    videoController: _livePreviewController,
+                    mediaPath: previewVideoController != null ? null : previewMediaPath,
+                    videoController: null,
                     fontName: currentFont,
-                    isCompact: true,
+                    isCompact: false,
                     fontSize: fontSize,
                     fontColorValue: fontColor,
                     shadowIntensity: shadowIntensity,
                     theme: previewTheme,
                   ),
                 ),
+
+                Positioned(
+                  left: 8,
+                  top: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: _selectedPreviewScreen,
+                        dropdownColor: LumenColors.surfaceElevatedDark,
+                        icon: const Icon(Icons.arrow_drop_down, color: Colors.white54, size: 14),
+                        isDense: true,
+                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                        items: const [
+                          DropdownMenuItem(value: 'audience', child: Text('AUDIENCE')),
+                          DropdownMenuItem(value: 'stage', child: Text('STAGE DISPLAY')),
+                          DropdownMenuItem(value: 'obs', child: Text('OBS STREAM')),
+                        ],
+                        onChanged: (val) {
+                          if (val != null) {
+                            setState(() => _selectedPreviewScreen = val);
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+
                 Positioned(
                   left: 8,
                   bottom: 8,
@@ -474,13 +590,10 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
                   child: InkOnce(
                     onTap: () => _showHardwareRoutingDialog(context, router),
                     child: Row(
-                      children: [
-                        Text(
-                            _selectedPreviewScreen.toUpperCase(),
-                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.settings_input_hdmi_rounded, color: Colors.white70, size: 14),
+                      children: const [
+                        Icon(Icons.settings_input_hdmi_rounded, color: Colors.white70, size: 14),
+                        SizedBox(width: 4),
+                        Text('DISPLAYS', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
                       ],
                     ),
                   ),
@@ -749,6 +862,7 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
             itemBuilder: (context, index) {
               final item = history[index];
               final timeString = DateFormat('HH:mm:ss').format(item.timestamp);
+
               return ListTile(
                 dense: true,
                 leading: Icon(
@@ -760,6 +874,20 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
                 trailing: Text(timeString, style: const TextStyle(color: Colors.white38, fontSize: 11)),
                 onTap: () {
                   ref.read(selectedWorshipContentProvider.notifier).state = item.content;
+
+                  if (item.content.type == 'bible') {
+                    // 1. Force UI Tab Switch to Bible Workspace
+                    ref.read(workspaceNavigationProvider.notifier).state = 1;
+
+                    // 2. Clear full-text search to avoid "No Results" trap
+                    ref.read(bibleSearchControllerProvider.notifier).updateQuery('');
+
+                    // 3. Fire the Quick Jump signal (e.g. "Psalms 119:170")
+                    ref.read(bibleQuickJumpSignalProvider.notifier).state = item.content.title;
+
+                  } else if (item.content.type == 'song') {
+                    ref.read(workspaceNavigationProvider.notifier).state = 2;
+                  }
                 },
               );
             },
@@ -852,4 +980,26 @@ class InkOnceCustom extends StatelessWidget {
       child: child,
     );
   }
+}
+
+class _CheckerboardPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double squareSize = 20.0;
+    final Paint lightPaint = Paint()..color = const Color(0xFFE0E0E0);
+    final Paint darkPaint = Paint()..color = const Color(0xFFC0C0C0);
+
+    for (double y = 0; y < size.height; y += squareSize) {
+      for (double x = 0; x < size.width; x += squareSize) {
+        final bool isLight = ((x / squareSize).floor() + (y / squareSize).floor()) % 2 == 0;
+        canvas.drawRect(
+          Rect.fromLTWH(x, y, squareSize, squareSize),
+          isLight ? lightPaint : darkPaint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
