@@ -34,6 +34,12 @@ dependencies:
     path: ../../packages/output_engine
   broadcast_engine:
     path: ../../packages/broadcast_engine
+  remote_server:
+    path: ../../packages/remote_server
+  remote_protocol:
+    path: ../../packages/remote_protocol
+  security_engine:
+    path: ../../packages/security_engine
   window_manager: ^0.4.3
 
   # State Management

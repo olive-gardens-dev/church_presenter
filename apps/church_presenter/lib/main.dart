@@ -9,8 +9,17 @@ import 'package:observability_engine/observability_engine.dart';
 import 'package:configuration_engine/configuration_engine.dart';
 import 'package:bible_engine/bible_engine.dart';
 import 'package:output_engine/output_engine.dart';
+import 'package:presentation_engine/presentation_engine.dart';
 import 'package:presentation_engine/src/ui/theme_designer_screen.dart';
-import 'package:window_manager/window_manager.dart'; // Add window_manager
+import 'package:window_manager/window_manager.dart';
+
+import 'package:songs_engine/song_engine.dart';
+import 'package:remote_protocol/remote_protocol.dart';
+import 'package:remote_server/remote_server.dart';
+import 'package:security_engine/security_engine.dart';
+
+import 'src/controllers/worship_controllers.dart';
+import 'src/controllers/bible_controllers.dart';
 
 import 'src/components/global_app_bar.dart';
 import 'src/screens/bible_workspace_screen.dart';
@@ -27,6 +36,299 @@ final bibleInitializationProvider = FutureProvider<void>((ref) async {
   await ref.read(bibleRepositoryProvider).initialize(targetTranslations);
 });
 
+final deviceTrustManagerProvider = Provider<DeviceTrustManager>((ref) {
+  return DeviceTrustManager();
+});
+
+final authorizationMiddlewareProvider = Provider<AuthorizationMiddleware>((ref) {
+  final deviceManager = ref.read(deviceTrustManagerProvider);
+  return AuthorizationMiddleware(deviceManager);
+});
+
+void _fireVerseToProjectorsFromMain(Scripture scripture, String translationId, ProviderRef ref) {
+  final sanitizedText = scripture.text
+      .replaceAll(RegExp(r'<[^>]*>'), '')
+      .replaceAll(RegExp(r'[\r\n]+'), ' ')
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .trim();
+
+  final uniqueId = 'BIBLE_${translationId}_${scripture.bookNum}_${scripture.chapterNum}_${scripture.verseNum}';
+
+  final content = WorshipContent(
+    id: uniqueId,
+    parentId: null,
+    title: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+    type: 'bible',
+    language: translationId,
+    createdAt: DateTime.now(),
+    modifiedAt: DateTime.now(),
+    metadata: const ContentMetadata(),
+    masterSections: [
+      ContentSection(
+        id: uniqueId,
+        type: 'verse',
+        name: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+        contentRaw: sanitizedText,
+        sortOrder: 0,
+        repeatCount: 1,
+      )
+    ],
+    arrangements: [],
+  );
+
+  ref.read(livePresentationProvider.notifier).goLive(content, 0, null);
+}
+
+// Global Riverpod Provider for the Remote Server
+final remoteServerProvider = Provider<RemoteControlServer>((ref) {
+  final server = RemoteControlServer();
+  final authMiddleware = ref.read(authorizationMiddlewareProvider);
+
+  server.onCommandReceived = (command, session) async {
+    print('Command Received from ${session.sessionId}: ${command.command}');
+
+    try {
+      final mockDeviceId = 'dev_123';
+      final mockUserId = 'usr_test';
+
+      // --- NEXT COMMAND ---
+      if (command.command == 'presentation.next') {
+        final currentLive = ref.read(livePresentationProvider);
+        bool handledBible = false;
+
+        if (currentLive.content?.type == 'bible') {
+          final idMatch = RegExp(r'BIBLE_(.+)_(\d+)_(\d+)_(\d+)').firstMatch(currentLive.content!.id);
+          if (idMatch != null) {
+            final transId = idMatch.group(1)!;
+            final book = int.parse(idMatch.group(2)!);
+            final chapter = int.parse(idMatch.group(3)!);
+            final verse = int.parse(idMatch.group(4)!);
+
+            final repo = ref.read(bibleRepositoryProvider);
+            final chapVerses = await repo.getChapter(translationId: transId, bookNum: book, chapterNum: chapter);
+            final currentIndex = chapVerses.indexWhere((v) => v.verseNum == verse);
+
+            if (currentIndex != -1 && currentIndex + 1 < chapVerses.length) {
+              _fireVerseToProjectorsFromMain(chapVerses[currentIndex + 1], transId, ref);
+              handledBible = true;
+            }
+          }
+        }
+
+        if (!handledBible) {
+          final slides = ref.read(liveGeneratedSlidesProvider);
+          ref.read(livePresentationProvider.notifier).nextSlide(slides.length);
+        }
+        _sendSuccess(session, command.messageId);
+
+        // --- PREVIOUS COMMAND ---
+      } else if (command.command == 'presentation.previous') {
+        final currentLive = ref.read(livePresentationProvider);
+        bool handledBible = false;
+
+        if (currentLive.content?.type == 'bible') {
+          final idMatch = RegExp(r'BIBLE_(.+)_(\d+)_(\d+)_(\d+)').firstMatch(currentLive.content!.id);
+          if (idMatch != null) {
+            final transId = idMatch.group(1)!;
+            final book = int.parse(idMatch.group(2)!);
+            final chapter = int.parse(idMatch.group(3)!);
+            final verse = int.parse(idMatch.group(4)!);
+
+            final repo = ref.read(bibleRepositoryProvider);
+            final chapVerses = await repo.getChapter(translationId: transId, bookNum: book, chapterNum: chapter);
+            final currentIndex = chapVerses.indexWhere((v) => v.verseNum == verse);
+
+            if (currentIndex > 0) {
+              _fireVerseToProjectorsFromMain(chapVerses[currentIndex - 1], transId, ref);
+              handledBible = true;
+            }
+          }
+        }
+
+        if (!handledBible) {
+          ref.read(livePresentationProvider.notifier).previousSlide();
+        }
+        _sendSuccess(session, command.messageId);
+
+        // --- CLEAR COMMAND ---
+      } else if (command.command == 'presentation.clear') {
+        ref.read(livePresentationProvider.notifier).clearAudience();
+        _sendSuccess(session, command.messageId);
+
+        // --- SEARCH BIBLE COMMAND ---
+      } else if (command.command == 'bible.search') {
+        final query = command.payload['query'] as String;
+        final navLanguage = ref.read(navigationLanguageProvider);
+        final activeLanguage = ref.read(activeTranslationProvider);
+        final repo = ref.read(bibleRepositoryProvider);
+
+        List<dynamic> resultsList = [];
+
+        try {
+          final navMetadata = await repo.getTranslationMetadata(navLanguage);
+          final bookNames = navMetadata.bookNames;
+          final regex = RegExp(r'^(\d?\s*[a-zA-Z\s]+?)\s+(\d+)(?:[\s:]+(\d+))?$');
+          final match = regex.firstMatch(query.trim());
+
+          if (match != null) {
+            String rawBook = match.group(1)!.trim();
+            int chapter = int.parse(match.group(2)!);
+            int verse = match.group(3) != null ? int.parse(match.group(3)!) : 1;
+            String normalizedQueryBook = rawBook.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+
+            int foundBookNum = -1;
+            for (int i = 0; i < bookNames.length; i++) {
+              if (bookNames[i].toLowerCase().replaceAll(RegExp(r'\s+'), '').startsWith(normalizedQueryBook)) {
+                foundBookNum = i + 1;
+                break;
+              }
+            }
+
+            if (foundBookNum != -1) {
+              final scripture = await repo.getVerse(
+                translationId: activeLanguage,
+                bookNum: foundBookNum,
+                chapterNum: chapter,
+                verseNum: verse,
+              );
+
+              if (scripture != null) {
+                resultsList.add({
+                  'reference': '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+                  'text': scripture.text,
+                  'bookNum': scripture.bookNum,
+                  'chapterNum': scripture.chapterNum,
+                  'verseNum': scripture.verseNum,
+                });
+              }
+            }
+          }
+
+          if (resultsList.isEmpty) {
+            final rawResults = await repo.search(
+              translationId: activeLanguage,
+              query: query,
+              limit: 25,
+              offset: 0,
+            );
+            resultsList = rawResults.map((v) => {
+              'reference': '${v.bookName} ${v.chapterNum}:${v.verseNum}',
+              'text': v.text,
+              'bookNum': v.bookNum,
+              'chapterNum': v.chapterNum,
+              'verseNum': v.verseNum,
+            }).toList();
+          }
+
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1,
+            messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
+            timestamp: DateTime.now(),
+            requestId: command.messageId,
+            success: true,
+            payload: {'results': resultsList},
+          ));
+        } catch (e) {
+          _sendError(session, command.messageId, 'SEARCH_FAILED', e.toString());
+        }
+
+        // --- PRESENT BIBLE COMMAND ---
+      } else if (command.command == 'bible.presentVerse') {
+        final activeLanguage = ref.read(activeTranslationProvider);
+        final bookNum = command.payload['bookNum'] as int;
+        final chapterNum = command.payload['chapterNum'] as int;
+        final verseNum = command.payload['verseNum'] as int;
+
+        final repo = ref.read(bibleRepositoryProvider);
+
+        final scripture = await repo.getVerse(
+          translationId: activeLanguage,
+          bookNum: bookNum,
+          chapterNum: chapterNum,
+          verseNum: verseNum,
+        );
+
+        if (scripture != null) {
+          _fireVerseToProjectorsFromMain(scripture, activeLanguage, ref);
+        }
+
+        _sendSuccess(session, command.messageId);
+
+        // 🚨 PHASE 5: SEARCH SONGS COMMAND (Fully Wired)
+      } else if (command.command == 'song.search') {
+        final query = command.payload['query'] as String;
+        try {
+          final repo = ref.read(worshipContentRepositoryProvider);
+          final rawResults = await repo.searchContent(query);
+
+          final resultsList = rawResults.map((s) => {
+            'id': s.id,
+            'title': s.title,
+            // Safely generate a 2-line preview of the lyrics
+            'preview': s.masterSections.isNotEmpty
+                ? s.masterSections.first.contentRaw.toString().split('\n').take(2).join('\n')
+                : 'No lyrics',
+          }).toList();
+
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1,
+            messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
+            timestamp: DateTime.now(),
+            requestId: command.messageId,
+            success: true,
+            payload: {'results': resultsList},
+          ));
+        } catch (e) {
+          _sendError(session, command.messageId, 'SONG_SEARCH_FAILED', e.toString());
+        }
+
+        // 🚨 PHASE 5: PRESENT SONG COMMAND (Fully Wired)
+      } else if (command.command == 'song.present') {
+        final songId = command.payload['songId'] as String;
+        try {
+          final repo = ref.read(worshipContentRepositoryProvider);
+          final song = await repo.getContentById(songId);
+          if (song != null) {
+            ref.read(livePresentationProvider.notifier).goLive(song, 0, null);
+          }
+        } catch (e) {
+          print('⚠️ Could not trigger live song: $e');
+        }
+        _sendSuccess(session, command.messageId);
+
+      } else {
+        _sendError(session, command.messageId, 'UNKNOWN_COMMAND', 'Command not supported.');
+      }
+    } catch (e) {
+      _sendError(session, command.messageId, 'EXECUTION_FAILED', e.toString());
+    }
+  };
+
+  return server;
+});
+
+void _sendSuccess(ClientSession session, String requestId) {
+  session.sendMessage(RemoteResponse(
+    protocolVersion: 1,
+    messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
+    timestamp: DateTime.now(),
+    requestId: requestId,
+    success: true,
+  ));
+}
+
+void _sendError(ClientSession session, String requestId, String code, String message) {
+  session.sendMessage(RemoteResponse(
+    protocolVersion: 1,
+    messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
+    timestamp: DateTime.now(),
+    requestId: requestId,
+    success: false,
+    errorCode: code,
+    errorMessage: message,
+  ));
+}
+
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -36,7 +338,6 @@ void main(List<String> args) async {
       final parts = argument.split('_');
       final displayType = parts[1];
 
-      // Extract the physical hardware ID
       final displayId = parts.length > 2 ? int.tryParse(parts[2]) : null;
 
       runApp(MaterialApp(
@@ -47,7 +348,6 @@ void main(List<String> args) async {
     }
   }
 
-  // 🚨 FIX: Force the main application window to maximize on launch
   await windowManager.ensureInitialized();
   WindowOptions windowOptions = const WindowOptions(
     title: 'Olive Presentation',
@@ -58,7 +358,7 @@ void main(List<String> args) async {
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
     await windowManager.show();
     await windowManager.focus();
-    await windowManager.maximize(); // This forces it to take up the whole screen
+    await windowManager.maximize();
   });
 
   runApp(
@@ -68,11 +368,57 @@ void main(List<String> args) async {
   );
 }
 
-class ChurchPresenterApp extends StatelessWidget {
+class ChurchPresenterApp extends ConsumerStatefulWidget {
   const ChurchPresenterApp({super.key});
 
   @override
+  ConsumerState<ChurchPresenterApp> createState() => _ChurchPresenterAppState();
+}
+
+class _ChurchPresenterAppState extends ConsumerState<ChurchPresenterApp> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(remoteServerProvider).start(port: 8080);
+    });
+  }
+
+  @override
+  void dispose() {
+    ref.read(remoteServerProvider).stop();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    ref.listen(livePresentationProvider, (previous, next) {
+      String? activeText;
+
+      if (next.content?.type == 'bible' && next.content!.masterSections.isNotEmpty) {
+        activeText = next.content!.masterSections.first.contentRaw;
+      } else {
+        final slides = ref.read(liveGeneratedSlidesProvider);
+        if (slides.isNotEmpty && next.slideIndex >= 0 && next.slideIndex < slides.length) {
+          activeText = slides[next.slideIndex].content;
+        }
+      }
+
+      final snapshot = PresentationStateSnapshot(
+        currentContentId: next.content?.id,
+        currentContentTitle: next.content?.title,
+        currentContentType: next.content?.type,
+        currentSlideIndex: next.slideIndex,
+        totalSlides: next.content?.type == 'bible' ? 1 : ref.read(liveGeneratedSlidesProvider).length,
+        activeSlideText: activeText,
+        isBlack: next.isBlack,
+        isClear: next.content == null && !next.isBlack,
+      );
+
+      final event = RemoteStateEvent.presentationStateChanged(snapshot);
+      ref.read(remoteServerProvider).broadcast(event);
+    });
+
     return MaterialApp(
       title: 'Olive Presentation',
       debugShowCheckedModeBanner: false,
@@ -159,18 +505,11 @@ class PresenterDashboardScreen extends ConsumerWidget {
         return const MediaWorkspaceScreen();
       case 4:
         return const PresentationWorkspaceScreen();
-
-    // case 4:
-    //   return const ThemeDesignerScreen();
       default:
         return const SizedBox.shrink();
     }
   }
 }
-
-// -----------------------------------------
-// Core Workspaces
-// -----------------------------------------
 
 class HomeWorkspaceScreen extends StatefulWidget {
   const HomeWorkspaceScreen({super.key});

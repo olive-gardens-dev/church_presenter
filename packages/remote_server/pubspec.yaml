@@ -1,0 +1,20 @@
+name: remote_server
+description: Embedded HTTP and WebSocket server for the Church Presenter.
+version: 1.0.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  shelf: ^1.4.1
+  shelf_router: ^1.1.4
+  shelf_web_socket: ^1.0.4
+  web_socket_channel: ^2.4.0
+  # 🚨 THE FIX: Added nsd dependency to the server package
+  nsd: ^5.0.1
+  remote_protocol:
+    path: ../remote_protocol
+
+dev_dependencies:
+  lints: ^5.0.0

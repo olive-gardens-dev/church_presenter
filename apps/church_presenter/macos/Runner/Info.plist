@@ -28,5 +28,11 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+    	<string>Olive needs to connect to devices on your local Wi-Fi network.</string>
+    	<key>NSBonjourServices</key>
+    	<array>
+    		<string>_olive._tcp</string>
+    	</array>
 </dict>
 </plist>

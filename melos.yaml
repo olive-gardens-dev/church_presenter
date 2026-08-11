@@ -2,8 +2,8 @@
 name: church_platform
 
 packages:
-  - "apps/**"
-  - "packages/**"
+  - apps/**
+  - packages/**
 
 command:
   bootstrap:
