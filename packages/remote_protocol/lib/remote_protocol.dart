@@ -12,3 +12,4 @@ export 'src/commands/presentation_commands.dart';
 export 'src/commands/bible_commands.dart';
 export 'src/commands/auth_commands.dart';
 export 'src/commands/song_commands.dart';
+export 'src/commands/system_commands.dart';

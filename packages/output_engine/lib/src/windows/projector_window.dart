@@ -35,6 +35,9 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
       const MethodChannel('lefi_native_router').invokeMethod('snapToScreen', {
         'displayId': widget.displayId,
       });
+
+      // 🚨 OBS DEFEAT FIX 2: Trigger the native Swift layer to outrank OBS's Z-Index
+      const MethodChannel('lefi_native_router').invokeMethod('elevateWindowLevel');
     }
 
     DesktopMultiWindow.invokeMethod(0, 'request_initial_state', widget.displayType);
@@ -86,43 +89,6 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
       PlatformDispatcher.instance.scheduleFrame();
     }
   }
-
-  // void _updatePayload(RenderPayload newPayload) {
-  //   if (newPayload.mediaPath != _activeMediaPath) {
-  //     _activeMediaPath = newPayload.mediaPath;
-  //
-  //     // FIX: Explicitly pause the native player before disposal to prevent memory leaks and log floods
-  //     if (_videoController != null) {
-  //       final oldController = _videoController!;
-  //       oldController.pause().then((_) => oldController.dispose());
-  //       _videoController = null;
-  //     }
-  //
-  //     if (_activeMediaPath != null) {
-  //       try {
-  //         final controller = VideoPlayerController.file(File(_activeMediaPath!));
-  //         _videoController = controller;
-  //
-  //         controller.initialize().then((_) {
-  //           if (mounted && _videoController == controller) {
-  //             controller.setLooping(true);
-  //             controller.play();
-  //             setState(() {});
-  //           }
-  //         });
-  //       } catch (_) {}
-  //     }
-  //   } else {
-  //     try {
-  //       _videoController?.play();
-  //     } catch (_) {}
-  //   }
-  //
-  //   if (mounted) {
-  //     setState(() => _currentPayload = newPayload);
-  //     PlatformDispatcher.instance.scheduleFrame();
-  //   }
-  // }
 
   @override
   void dispose() {

@@ -11,10 +11,14 @@ dependencies:
   shelf_router: ^1.1.4
   shelf_web_socket: ^1.0.4
   web_socket_channel: ^2.4.0
+  sqflite: ^2.4.2+1
+  sqflite_common_ffi: ^2.3.5
+  path: ^1.9.1
   # 🚨 THE FIX: Added nsd dependency to the server package
   nsd: ^5.0.1
   remote_protocol:
     path: ../remote_protocol
+  path_provider: ^2.1.6
 
 dev_dependencies:
   lints: ^5.0.0

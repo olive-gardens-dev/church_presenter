@@ -11,6 +11,7 @@ class ClientSession {
   String? deviceId;
   String? role;
   bool isAuthenticated = false;
+  String? operatorId; // 🚨 Added so we can trace commands to specific users in the Audit Log
 
   ClientSession({
     required this.sessionId,

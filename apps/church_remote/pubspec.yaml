@@ -18,6 +18,8 @@ dependencies:
   remote_protocol:
     path: ../../packages/remote_protocol
   flutter_riverpod: ^2.5.1
+  wakelock_plus: ^1.5.2
+  device_info_plus: ^13.2.0
 
 dev_dependencies:
   flutter_test:

@@ -53,7 +53,6 @@ final bibleChapterProvider = FutureProvider.autoDispose.family<List<Scripture>, 
 
 final navigationLanguageProvider = StateProvider<String>((ref) => 'ENG_KJV');
 
-// 🚨 BUG 5 FIX: Global Navigation Signal to accept Quick Jumps from the Command Center
 final bibleQuickJumpSignalProvider = StateProvider<String?>((ref) => null);
 
 class BibleWorkspaceScreen extends ConsumerStatefulWidget {
@@ -79,6 +78,12 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
   final Set<String> _downloadedFonts = {'Roboto', 'Open Sans', 'Noto Sans Telugu'};
   late final List<String> _allAvailableFonts;
+
+  // English fallback book names to allow cross-language searching
+  final List<String> _englishBookNames = const [
+    'Genesis', 'Exodus', 'Leviticus', 'Numbers', 'Deuteronomy', 'Joshua', 'Judges', 'Ruth', '1 Samuel', '2 Samuel', '1 Kings', '2 Kings', '1 Chronicles', '2 Chronicles', 'Ezra', 'Nehemiah', 'Esther', 'Job', 'Psalms', 'Proverbs', 'Ecclesiastes', 'Song of Solomon', 'Isaiah', 'Jeremiah', 'Lamentations', 'Ezekiel', 'Daniel', 'Hosea', 'Joel', 'Amos', 'Obadiah', 'Jonah', 'Micah', 'Nahum', 'Habakkuk', 'Zephaniah', 'Haggai', 'Zechariah', 'Malachi',
+    'Matthew', 'Mark', 'Luke', 'John', 'Acts', 'Romans', '1 Corinthians', '2 Corinthians', 'Galatians', 'Ephesians', 'Philippians', 'Colossians', '1 Thessalonians', '2 Thessalonians', '1 Timothy', '2 Timothy', 'Titus', 'Philemon', 'Hebrews', 'James', '1 Peter', '2 Peter', '1 John', '2 John', '3 John', 'Jude', 'Revelation'
+  ];
 
   final List<int> _chapterCounts = [
     50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31, 12, 8, 66, 52, 5, 48, 12, 14, 3, 9, 1, 4, 7, 3, 3, 3, 2, 14, 4, // OT
@@ -116,13 +121,9 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // 🚨 THE FIX: Bi-Directional Recursive Search-and-Scroll Engine
-  // ---------------------------------------------------------------------------
   Future<void> _scrollToActiveVerse() async {
     if (!_scrollController.hasClients) return;
 
-    // Step 1: Find the closest verse we currently have in the tree to determine direction
     int closestBuiltIndex = 0;
     int smallestDiff = 9999;
 
@@ -136,38 +137,31 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
       }
     }
 
-    // Determine direction: are we searching up or down?
     bool searchDown = _activeVerseIndex > closestBuiltIndex;
-
     await _scrollUntilFound(_activeVerseIndex, 0, searchDown);
   }
 
   Future<void> _scrollUntilFound(int targetIndex, int attempts, bool searchDown) async {
-    // Failsafe to prevent infinite loops
     if (attempts > 50) return;
 
     final key = _verseKeys[targetIndex];
 
-    // If the widget is finally in the tree, snap to it!
     if (key != null && key.currentContext != null) {
       await Scrollable.ensureVisible(
         key.currentContext!,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOutCubic,
-        alignment: 0.1, // Small top padding
+        alignment: 0.1,
       );
       return;
     }
 
-    // If the widget is NOT in the tree yet, scroll in the correct direction to force it to build
     final double maxScroll = _scrollController.position.maxScrollExtent;
     final double currentScroll = _scrollController.offset;
 
-    // We reached a boundary and couldn't find it
     if (searchDown && currentScroll >= maxScroll) return;
     if (!searchDown && currentScroll <= 0) return;
 
-    // Jump by ~800 pixels (roughly 8-10 verses) in the required direction
     double nextScroll;
     if (searchDown) {
       nextScroll = math.min(currentScroll + 800, maxScroll);
@@ -177,15 +171,11 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
     _scrollController.jumpTo(nextScroll);
 
-    // Wait one exact frame for the ListView to render the newly exposed widgets
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _scrollUntilFound(targetIndex, attempts + 1, searchDown);
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // THE PRESENTATION ADAPTER
-  // ---------------------------------------------------------------------------
   String _generateVerseId(Scripture scripture, String translationId) {
     return 'BIBLE_${translationId}_${scripture.bookNum}_${scripture.chapterNum}_${scripture.verseNum}';
   }
@@ -199,10 +189,13 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
         .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
 
+    // 🚨 PURE NATIVE TITLE: No brackets, no English. Just "యోహాను సువార్త 8:33".
+    final nativeDisplayTitle = '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}';
+
     final content = WorshipContent(
       id: uniqueId,
       parentId: null,
-      title: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+      title: nativeDisplayTitle, // Goes to History log as native text
       type: 'bible',
       language: translationId,
       createdAt: DateTime.now(),
@@ -212,7 +205,7 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
         ContentSection(
           id: uniqueId,
           type: 'verse',
-          name: '${scripture.bookName} ${scripture.chapterNum}:${scripture.verseNum}',
+          name: nativeDisplayTitle, // Rendered beautifully on the projector
           contentRaw: sanitizedText,
           sortOrder: 0,
           repeatCount: 1,
@@ -241,7 +234,8 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
         final bookNames = navMetadata.bookNames;
         String query = value.trim();
 
-        final regex = RegExp(r'^(\d?\s*[a-zA-Z\s]+?)\s+(\d+)(?:[\s:]+(\d+))?$');
+        // 🚨 UNIVERSAL REGEX: Safely parses ANY Unicode language + English
+        final regex = RegExp(r'^(.+?)\s+(\d+)(?:[\s:]+(\d+))?$');
         final match = regex.firstMatch(query);
 
         if (match != null) {
@@ -251,11 +245,15 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
           String normalizedQueryBook = rawBook.toLowerCase().replaceAll(RegExp(r'\s+'), '');
 
-          if (normalizedQueryBook.length >= 3) {
+          if (normalizedQueryBook.isNotEmpty) {
             int foundBookNum = -1;
             for (int i = 0; i < bookNames.length; i++) {
               String normalizedDbBook = bookNames[i].toLowerCase().replaceAll(RegExp(r'\s+'), '');
-              if (normalizedDbBook.startsWith(normalizedQueryBook)) {
+              String normalizedEnglishBook = _englishBookNames[i].toLowerCase().replaceAll(RegExp(r'\s+'), '');
+
+              // 🚨 DUAL-ENGINE SEARCH: Supports typing in Telugu OR English simultaneously
+              if (normalizedDbBook.startsWith(normalizedQueryBook) ||
+                  normalizedEnglishBook.startsWith(normalizedQueryBook)) {
                 foundBookNum = i + 1;
                 break;
               }
@@ -268,7 +266,6 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
                 _activeVerseIndex = verse - 1 < 0 ? 0 : verse - 1;
               });
 
-              // Kick off the auto-scroll engine
               Future.delayed(const Duration(milliseconds: 100), () {
                 _scrollToActiveVerse();
               });
@@ -378,18 +375,16 @@ class _BibleWorkspaceScreenState extends ConsumerState<BibleWorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // 🚨 BUG 5 FIX: Removed invalid 'fireImmediately: true' parameter
     ref.listen<String?>(bibleQuickJumpSignalProvider, (previous, next) {
       if (next != null && next.isNotEmpty) {
         Future.delayed(const Duration(milliseconds: 50), () {
           if (!mounted) return;
 
-          // Re-format the raw title (e.g. "Psalms 119:170") into a clean jump query ("Psalms 119 170")
-          final cleanQuery = next.replaceAll(':', ' ');
+          // Strip old brackets if they click old history logs, format colons to spaces
+          final cleanQuery = next.replaceAll(RegExp(r'\s*\[.*?\]'), '').replaceAll(':', ' ').trim();
 
           _searchController.text = cleanQuery;
-          _onSearchInputChanged(cleanQuery); // Triggers the quick jump parsing safely
-          // Clear the signal so it doesn't re-fire
+          _onSearchInputChanged(cleanQuery);
           ref.read(bibleQuickJumpSignalProvider.notifier).state = null;
         });
       }

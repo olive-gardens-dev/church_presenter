@@ -1,88 +1,197 @@
 import 'dart:math';
+import 'dart:io';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:path/path.dart';
 import '../models/security_models.dart';
 
-class PairingSession {
-  final String pin;
-  final String deviceName;
-  final DateTime expiresAt;
-
-  PairingSession({
-    required this.pin,
-    required this.deviceName,
-    required this.expiresAt,
-  });
-
-  bool get isExpired => DateTime.now().isAfter(expiresAt);
-}
-
 class DeviceTrustManager {
-  // In-memory cache for live pairing requests
-  final Map<String, PairingSession> _activePairingRequests = {};
-
-  // Simulated local SQLite storage for trusted devices
-  final Map<String, TrustedDevice> _trustedDevices = {};
-
   final Random _random = Random.secure();
+  late Database _db;
 
-  /// Generates a short-lived 6-digit PIN for a new device requesting to pair.
-  String generatePairingPin(String deviceName) {
-    // Generate a random 6-digit number
-    final pin = (_random.nextInt(900000) + 100000).toString();
+  Future<void> init() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
 
-    // Create a session that expires in 5 minutes
-    final session = PairingSession(
-      pin: pin,
-      deviceName: deviceName,
-      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+    final homeDir = Platform.environment['HOME'];
+    if (homeDir == null) throw Exception('Cannot determine HOME directory for secure storage.');
+
+    final lefiAppSupportDir = join(homeDir, 'Library', 'Application Support', 'LEFI');
+    await Directory(lefiAppSupportDir).create(recursive: true);
+
+    final path = join(lefiAppSupportDir, 'security_trust.db');
+
+    _db = await databaseFactory.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+          version: 2, // 🚨 UPGRADED VERSION to apply the new PIN table
+          onCreate: (db, version) async {
+            await db.execute('''
+            CREATE TABLE roles (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              permissions TEXT NOT NULL
+            )
+          ''');
+
+            await db.execute('''
+            CREATE TABLE operators (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              username TEXT UNIQUE NOT NULL,
+              roleId TEXT NOT NULL,
+              isActive INTEGER NOT NULL DEFAULT 1,
+              FOREIGN KEY (roleId) REFERENCES roles (id)
+            )
+          ''');
+
+            await db.execute('''
+            CREATE TABLE devices (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              deviceType TEXT NOT NULL,
+              ipAddress TEXT NOT NULL,
+              linkedUserId TEXT NOT NULL,
+              isBlocked INTEGER NOT NULL DEFAULT 0,
+              pairedAt TEXT NOT NULL
+            )
+          ''');
+
+            await db.execute('''
+            CREATE TABLE audit_logs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              command TEXT NOT NULL,
+              deviceId TEXT NOT NULL,
+              operatorId TEXT NOT NULL,
+              timestamp TEXT NOT NULL
+            )
+          ''');
+
+            // 🚨 SECURE DATABASE TABLE FOR ONE-TIME PINS
+            await db.execute('''
+            CREATE TABLE pairing_pins (
+              pin TEXT PRIMARY KEY,
+              expiresAt TEXT NOT NULL
+            )
+          ''');
+
+            await db.insert('roles', {
+              'id': 'role_super_admin',
+              'name': 'Super Admin',
+              'permissions': '*',
+            });
+            await db.insert('operators', {
+              'id': 'usr_admin',
+              'name': 'System Administrator',
+              'username': 'admin',
+              'roleId': 'role_super_admin',
+              'isActive': 1,
+            });
+          },
+          onUpgrade: (db, oldVersion, newVersion) async {
+            if (oldVersion < 2) {
+              await db.execute('''
+              CREATE TABLE IF NOT EXISTS pairing_pins (
+                pin TEXT PRIMARY KEY,
+                expiresAt TEXT NOT NULL
+              )
+            ''');
+            }
+          }
+      ),
     );
+  }
 
-    _activePairingRequests[pin] = session;
+  // 🚨 Generates the PIN into the shared SQLite DB
+  Future<String> generatePairingPin() async {
+    final pin = (_random.nextInt(900000) + 100000).toString();
+    final expiresAt = DateTime.now().add(const Duration(minutes: 5)).toIso8601String();
+
+    await _db.insert('pairing_pins', {
+      'pin': pin,
+      'expiresAt': expiresAt
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+
     return pin;
   }
 
-  /// Called by the Admin App when an administrator approves a PIN.
-  TrustedDevice? approvePairing(String pin, String userId) {
-    final session = _activePairingRequests[pin];
+  // 🚨 Function to link an operator to a device dynamically
+  Future<void> assignOperatorToDevice(String deviceId, String operatorId) async {
+    await _db.update('devices', {'linkedUserId': operatorId}, where: 'id = ?', whereArgs: [deviceId]);
+  }
 
-    if (session == null || session.isExpired) {
-      _activePairingRequests.remove(pin);
-      return null; // Invalid or expired PIN
-    }
+  Future<List<Map<String, dynamic>>> getAllDevicesRaw() async {
+    return await _db.query('devices', orderBy: 'pairedAt DESC');
+  }
 
-    // Create the trusted device record
-    final deviceId = 'dev_${DateTime.now().millisecondsSinceEpoch}';
-    final trustedDevice = TrustedDevice(
-      id: deviceId,
-      name: session.deviceName,
-      linkedUserId: userId,
-      pairedAt: DateTime.now(),
+  Future<bool> isDeviceTrusted(String deviceId) async {
+    final results = await _db.query('devices', where: 'id = ?', whereArgs: [deviceId]);
+    if (results.isEmpty) return false;
+    return (results.first['isBlocked'] as int) == 0;
+  }
+
+  Future<void> blockDevice(String deviceId) async {
+    await _db.update('devices', {'isBlocked': 1}, where: 'id = ?', whereArgs: [deviceId]);
+  }
+
+  Future<void> unblockDevice(String deviceId) async {
+    await _db.update('devices', {'isBlocked': 0}, where: 'id = ?', whereArgs: [deviceId]);
+  }
+
+  Future<List<Map<String, dynamic>>> getAllOperatorsRaw() async {
+    return await _db.query('operators');
+  }
+
+  Future<List<Map<String, dynamic>>> getAllRolesRaw() async {
+    return await _db.query('roles');
+  }
+
+  Future<void> createRole(String id, String name, List<String> permissions) async {
+    await _db.insert('roles', {
+      'id': id,
+      'name': name,
+      'permissions': permissions.join(','),
+    });
+  }
+
+  Future<void> createOperator(String id, String name, String username, String roleId) async {
+    await _db.insert('operators', {
+      'id': id,
+      'name': name,
+      'username': username,
+      'roleId': roleId,
+      'isActive': 1,
+    });
+  }
+
+  Future<void> toggleOperatorStatus(String operatorId, bool isActive) async {
+    await _db.update('operators', {'isActive': isActive ? 1 : 0}, where: 'id = ?', whereArgs: [operatorId]);
+  }
+
+  Future<AppUser?> getOperator(String userId) async {
+    final results = await _db.query('operators', where: 'id = ?', whereArgs: [userId]);
+    if (results.isEmpty) return null;
+
+    final row = results.first;
+    if ((row['isActive'] as int) == 0) return null;
+
+    return AppUser(
+      id: row['id'] as String,
+      name: row['name'] as String,
+      roleId: row['roleId'] as String,
     );
-
-    // Save to "database" and clear the pairing request
-    _trustedDevices[deviceId] = trustedDevice;
-    _activePairingRequests.remove(pin);
-
-    return trustedDevice;
   }
 
-  /// Verifies if a given device ID is known, active, and not revoked.
-  bool isDeviceTrusted(String deviceId) {
-    final device = _trustedDevices[deviceId];
-    if (device == null) return false;
-    return !device.isRevoked;
+  Future<void> logAudit(String command, String deviceId, String operatorId) async {
+    await _db.insert('audit_logs', {
+      'command': command,
+      'deviceId': deviceId,
+      'operatorId': operatorId,
+      'timestamp': DateTime.now().toIso8601String(),
+    });
   }
 
-  /// Revokes a device's access immediately.
-  void revokeDevice(String deviceId) {
-    if (_trustedDevices.containsKey(deviceId)) {
-      final device = _trustedDevices[deviceId]!;
-      _trustedDevices[deviceId] = TrustedDevice(
-        id: device.id,
-        name: device.name,
-        linkedUserId: device.linkedUserId,
-        isRevoked: true, // Lock them out
-        pairedAt: device.pairedAt,
-      );
-    }
+  Future<List<Map<String, dynamic>>> getAuditLogs({int limit = 100}) async {
+    return await _db.query('audit_logs', orderBy: 'timestamp DESC', limit: limit);
   }
 }

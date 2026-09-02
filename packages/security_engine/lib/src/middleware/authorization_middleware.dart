@@ -13,7 +13,7 @@ class AuthorizationResult {
 class AuthorizationMiddleware {
   final DeviceTrustManager deviceManager;
 
-  // Simulated local SQLite storage for Roles and Users
+  // Simulated local SQLite storage for Roles and Users (We will migrate this to SQLite next!)
   final Map<String, AppRole> _roles = {};
   final Map<String, AppUser> _users = {};
 
@@ -46,9 +46,14 @@ class AuthorizationMiddleware {
   }
 
   /// Evaluates if an incoming remote command is authorized to execute.
-  AuthorizationResult evaluate(RemoteCommand command, String deviceId, String userId) {
+  // 🚨 FIX: Changed to Future<AuthorizationResult> and added async
+  Future<AuthorizationResult> evaluate(RemoteCommand command, String deviceId, String userId) async {
+
     // 1. Check Device Trust (Is this iPad stolen or revoked?)
-    if (!deviceManager.isDeviceTrusted(deviceId)) {
+    // 🚨 FIX: Added 'await' because SQLite queries take time
+    final isTrusted = await deviceManager.isDeviceTrusted(deviceId);
+
+    if (!isTrusted) {
       return AuthorizationResult.deny('Device is not recognized or has been revoked.');
     }
 
@@ -73,9 +78,6 @@ class AuthorizationMiddleware {
     if (!role.grantedPermissions.contains(command.command)) {
       return AuthorizationResult.deny('Permission denied: Missing required capability [${command.command}].');
     }
-
-    // 4. PBAC (Policy Based Access Control) could go here later.
-    // e.g., "Is it Sunday morning?" or "Is this iPad trying to control OBS?"
 
     return AuthorizationResult.allow();
   }

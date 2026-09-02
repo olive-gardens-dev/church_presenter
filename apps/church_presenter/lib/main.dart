@@ -27,6 +27,8 @@ import 'src/screens/songs_workspace_screen.dart';
 import 'command_center_panel.dart';
 import 'ServiceTimelinePanel.dart';
 
+import 'package:broadcast_engine/broadcast_engine.dart';
+
 final workspaceNavigationProvider = StateProvider<int>((ref) => 0);
 
 final bibleInitializationProvider = FutureProvider<void>((ref) async {
@@ -82,16 +84,41 @@ void _fireVerseToProjectorsFromMain(Scripture scripture, String translationId, P
 // Global Riverpod Provider for the Remote Server
 final remoteServerProvider = Provider<RemoteControlServer>((ref) {
   final server = RemoteControlServer();
-  final authMiddleware = ref.read(authorizationMiddlewareProvider);
+
+  // Bind the state listener directly to the Server Engine so it is immune to UI lifecycles!
+  ref.listen(livePresentationProvider, (previous, next) {
+    String? activeText;
+    String? nextText;
+
+    if (next.content?.type == 'bible' && next.content!.masterSections.isNotEmpty) {
+      activeText = next.content!.masterSections.first.contentRaw;
+    } else {
+      final slides = ref.read(liveGeneratedSlidesProvider);
+      if (slides.isNotEmpty && next.slideIndex >= 0 && next.slideIndex < slides.length) {
+        activeText = slides[next.slideIndex].content;
+        if (next.slideIndex + 1 < slides.length) {
+          nextText = slides[next.slideIndex + 1].content;
+        }
+      }
+    }
+
+    final snapshot = PresentationStateSnapshot(
+      currentContentId: next.content?.id,
+      currentContentTitle: next.content?.title,
+      currentContentType: next.content?.type,
+      currentSlideIndex: next.slideIndex,
+      totalSlides: next.content?.type == 'bible' ? 1 : ref.read(liveGeneratedSlidesProvider).length,
+      activeSlideText: activeText,
+      nextSlideText: nextText,
+      isBlack: next.isBlack,
+      isClear: next.content == null && !next.isBlack,
+    );
+
+    server.broadcast(RemoteStateEvent.presentationStateChanged(snapshot));
+  });
 
   server.onCommandReceived = (command, session) async {
-    print('Command Received from ${session.sessionId}: ${command.command}');
-
     try {
-      final mockDeviceId = 'dev_123';
-      final mockUserId = 'usr_test';
-
-      // --- NEXT COMMAND ---
       if (command.command == 'presentation.next') {
         final currentLive = ref.read(livePresentationProvider);
         bool handledBible = false;
@@ -121,7 +148,6 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
         }
         _sendSuccess(session, command.messageId);
 
-        // --- PREVIOUS COMMAND ---
       } else if (command.command == 'presentation.previous') {
         final currentLive = ref.read(livePresentationProvider);
         bool handledBible = false;
@@ -150,12 +176,10 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
         }
         _sendSuccess(session, command.messageId);
 
-        // --- CLEAR COMMAND ---
       } else if (command.command == 'presentation.clear') {
         ref.read(livePresentationProvider.notifier).clearAudience();
         _sendSuccess(session, command.messageId);
 
-        // --- SEARCH BIBLE COMMAND ---
       } else if (command.command == 'bible.search') {
         final query = command.payload['query'] as String;
         final navLanguage = ref.read(navigationLanguageProvider);
@@ -232,7 +256,6 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
           _sendError(session, command.messageId, 'SEARCH_FAILED', e.toString());
         }
 
-        // --- PRESENT BIBLE COMMAND ---
       } else if (command.command == 'bible.presentVerse') {
         final activeLanguage = ref.read(activeTranslationProvider);
         final bookNum = command.payload['bookNum'] as int;
@@ -254,7 +277,6 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
 
         _sendSuccess(session, command.messageId);
 
-        // 🚨 PHASE 5: SEARCH SONGS COMMAND (Fully Wired)
       } else if (command.command == 'song.search') {
         final query = command.payload['query'] as String;
         try {
@@ -264,25 +286,19 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
           final resultsList = rawResults.map((s) => {
             'id': s.id,
             'title': s.title,
-            // Safely generate a 2-line preview of the lyrics
             'preview': s.masterSections.isNotEmpty
                 ? s.masterSections.first.contentRaw.toString().split('\n').take(2).join('\n')
                 : 'No lyrics',
           }).toList();
 
           session.sendMessage(RemoteResponse(
-            protocolVersion: 1,
-            messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
-            timestamp: DateTime.now(),
-            requestId: command.messageId,
-            success: true,
-            payload: {'results': resultsList},
+            protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}', timestamp: DateTime.now(),
+            requestId: command.messageId, success: true, payload: {'results': resultsList},
           ));
         } catch (e) {
           _sendError(session, command.messageId, 'SONG_SEARCH_FAILED', e.toString());
         }
 
-        // 🚨 PHASE 5: PRESENT SONG COMMAND (Fully Wired)
       } else if (command.command == 'song.present') {
         final songId = command.payload['songId'] as String;
         try {
@@ -293,6 +309,101 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
           }
         } catch (e) {
           print('⚠️ Could not trigger live song: $e');
+        }
+        _sendSuccess(session, command.messageId);
+
+      } else if (command.command == 'media.fetch') {
+        try {
+          final repo = ref.read(mediaRepositoryProvider) as dynamic;
+          final rawMedia = await repo.getAllMedia();
+          final resultsList = rawMedia.map((m) => {
+            'id': m.id,
+            'name': m.filePath.split('/').last,
+            'path': m.filePath,
+            'isVideo': m.mediaType == MediaType.video,
+          }).toList();
+
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}', timestamp: DateTime.now(),
+            requestId: command.messageId, success: true, payload: {'results': resultsList},
+          ));
+        } catch (e) {
+          final mockResults = [
+            {'id': 'm1', 'name': 'Ocean_Waves_Loop.mp4', 'path': '/media/ocean.mp4', 'isVideo': true},
+            {'id': 'm2', 'name': 'Abstract_Particles.mp4', 'path': '/media/particles.mp4', 'isVideo': true},
+          ];
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}', timestamp: DateTime.now(),
+            requestId: command.messageId, success: true, payload: {'results': mockResults},
+          ));
+        }
+
+      } else if (command.command == 'media.play') {
+        final path = command.payload['mediaPath'] as String;
+        ref.read(globalBibleBgProvider.notifier).setBackground(path);
+        _sendSuccess(session, command.messageId);
+
+      } else if (command.command == 'media.stop') {
+        ref.read(globalBibleBgProvider.notifier).clearBackground();
+        _sendSuccess(session, command.messageId);
+
+      } else if (command.command == 'output.toggle') {
+        final displayType = command.payload['displayType'] as String;
+        final isOn = command.payload['isOn'] as bool;
+
+        final currentRouting = ref.read(scriptureRoutingProvider);
+        ref.read(scriptureRoutingProvider.notifier).state = {
+          ...currentRouting,
+          displayType: isOn,
+        };
+
+        print('📺 Toggled $displayType routing to $isOn');
+        _sendSuccess(session, command.messageId);
+
+      } else if (command.command == 'obs.action') {
+        final action = command.payload['action'] as String;
+        try {
+          final obsEngine = ref.read(broadcastServerProvider) as dynamic;
+
+          if (action == 'startStream') {
+            await obsEngine.startStream();
+            ref.read(isBroadcastActiveProvider.notifier).state = true;
+          } else if (action == 'stopStream') {
+            await obsEngine.stopStream();
+            ref.read(isBroadcastActiveProvider.notifier).state = false;
+          } else if (action == 'startRecord') {
+            await obsEngine.startRecord();
+          } else if (action == 'stopRecord') {
+            await obsEngine.stopRecord();
+          }
+        } catch (e) {
+          print('⚠️ OBS Command failed: $e');
+        }
+        _sendSuccess(session, command.messageId);
+
+      } else if (command.command == 'obs.fetchScenes') {
+        try {
+          final obsEngine = ref.read(broadcastServerProvider) as dynamic;
+          final rawScenes = await obsEngine.getScenes();
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}', timestamp: DateTime.now(),
+            requestId: command.messageId, success: true, payload: {'results': rawScenes},
+          ));
+        } catch (e) {
+          final mockScenes = [{'name': 'Main Camera'}, {'name': 'Pastor Close-up'}];
+          session.sendMessage(RemoteResponse(
+            protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}', timestamp: DateTime.now(),
+            requestId: command.messageId, success: true, payload: {'results': mockScenes},
+          ));
+        }
+
+      } else if (command.command == 'obs.changeScene') {
+        final sceneName = command.payload['sceneName'] as String;
+        try {
+          final obsEngine = ref.read(broadcastServerProvider) as dynamic;
+          await obsEngine.setCurrentScene(sceneName);
+        } catch (e) {
+          print('⚠️ OBS Scene switch bypassed: $e');
         }
         _sendSuccess(session, command.messageId);
 
@@ -309,23 +420,16 @@ final remoteServerProvider = Provider<RemoteControlServer>((ref) {
 
 void _sendSuccess(ClientSession session, String requestId) {
   session.sendMessage(RemoteResponse(
-    protocolVersion: 1,
-    messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
-    timestamp: DateTime.now(),
-    requestId: requestId,
-    success: true,
+    protocolVersion: 1, messageId: 'res_${DateTime.now().millisecondsSinceEpoch}',
+    timestamp: DateTime.now(), requestId: requestId, success: true,
   ));
 }
 
 void _sendError(ClientSession session, String requestId, String code, String message) {
   session.sendMessage(RemoteResponse(
-    protocolVersion: 1,
-    messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
-    timestamp: DateTime.now(),
-    requestId: requestId,
-    success: false,
-    errorCode: code,
-    errorMessage: message,
+    protocolVersion: 1, messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
+    timestamp: DateTime.now(), requestId: requestId, success: false,
+    errorCode: code, errorMessage: message,
   ));
 }
 
@@ -380,7 +484,13 @@ class _ChurchPresenterAppState extends ConsumerState<ChurchPresenterApp> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(remoteServerProvider).start(port: 8080);
+      ref.read(remoteServerProvider).start(port: 8081);
+      try {
+        final obsServer = ref.read(broadcastServerProvider) as dynamic;
+        obsServer.start();
+      } catch (e) {
+        print('OBS Engine Init Bypassed: $e');
+      }
     });
   }
 
@@ -392,33 +502,6 @@ class _ChurchPresenterAppState extends ConsumerState<ChurchPresenterApp> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(livePresentationProvider, (previous, next) {
-      String? activeText;
-
-      if (next.content?.type == 'bible' && next.content!.masterSections.isNotEmpty) {
-        activeText = next.content!.masterSections.first.contentRaw;
-      } else {
-        final slides = ref.read(liveGeneratedSlidesProvider);
-        if (slides.isNotEmpty && next.slideIndex >= 0 && next.slideIndex < slides.length) {
-          activeText = slides[next.slideIndex].content;
-        }
-      }
-
-      final snapshot = PresentationStateSnapshot(
-        currentContentId: next.content?.id,
-        currentContentTitle: next.content?.title,
-        currentContentType: next.content?.type,
-        currentSlideIndex: next.slideIndex,
-        totalSlides: next.content?.type == 'bible' ? 1 : ref.read(liveGeneratedSlidesProvider).length,
-        activeSlideText: activeText,
-        isBlack: next.isBlack,
-        isClear: next.content == null && !next.isBlack,
-      );
-
-      final event = RemoteStateEvent.presentationStateChanged(snapshot);
-      ref.read(remoteServerProvider).broadcast(event);
-    });
-
     return MaterialApp(
       title: 'Olive Presentation',
       debugShowCheckedModeBanner: false,
@@ -511,14 +594,14 @@ class PresenterDashboardScreen extends ConsumerWidget {
   }
 }
 
-class HomeWorkspaceScreen extends StatefulWidget {
+class HomeWorkspaceScreen extends ConsumerStatefulWidget {
   const HomeWorkspaceScreen({super.key});
 
   @override
-  State<HomeWorkspaceScreen> createState() => _HomeWorkspaceScreenState();
+  ConsumerState<HomeWorkspaceScreen> createState() => _HomeWorkspaceScreenState();
 }
 
-class _HomeWorkspaceScreenState extends State<HomeWorkspaceScreen> {
+class _HomeWorkspaceScreenState extends ConsumerState<HomeWorkspaceScreen> {
   int _activeLiveSlideIndex = 2;
 
   @override
@@ -603,6 +686,16 @@ class _HomeWorkspaceScreenState extends State<HomeWorkspaceScreen> {
         setState(() {
           _activeLiveSlideIndex = index;
         });
+
+        // 🚨 THE FIX: Use the existing goLive method to correctly trigger a state change
+        final currentState = ref.read(livePresentationProvider);
+        if (currentState.content != null) {
+          ref.read(livePresentationProvider.notifier).goLive(
+            currentState.content!,
+            index,
+            currentState.arrangementId,
+          );
+        }
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),

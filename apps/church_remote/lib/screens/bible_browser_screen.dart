@@ -111,8 +111,9 @@ class _BibleBrowserScreenState extends ConsumerState<BibleBrowserScreen> {
               foregroundColor: Colors.white,
             ),
             onPressed: () {
+              // 🚨 FIX: 4 positional arguments to match the method
               ref.read(remoteClientProvider.notifier).presentBibleVerse(
-                'ENG_KJV', // It doesn't matter; the Mac will override with the active translation anyway!
+                'ENG_KJV',
                 verse['bookNum'],
                 verse['chapterNum'],
                 verse['verseNum'],
