@@ -1,9 +1,28 @@
-
 name: church_platform
-
 packages:
-  - apps/**
-  - packages/**
+  - "apps/*"
+  - "packages/*"
+
+scripts:
+  bootstrap:
+    run: melos bootstrap
+    description: Initialize and link all internal packages.
+
+  build:presenter:macos:
+    run: cd apps/church_presenter && flutter build macos --release
+    description: Build macOS Presenter desktop distribution.
+
+  build:presenter:windows:
+    run: cd apps/church_presenter && flutter build windows --release
+    description: Build Windows Presenter desktop distribution.
+
+  build:remote:apk:
+    run: cd apps/church_remote && flutter build apk --release
+    description: Build standalone Android Remote APK.
+
+  build:remote:web:
+    run: cd apps/church_remote && flutter build web --release
+    description: Build Web Remote assets to be hosted by remote_server.
 
 command:
   bootstrap:

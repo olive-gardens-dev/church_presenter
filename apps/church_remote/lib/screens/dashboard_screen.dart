@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import '../services/remote_client_service.dart';
 import 'connection_screen.dart';
 import 'simple_control_screen.dart';
@@ -12,13 +13,24 @@ import 'confidence_monitor_screen.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key});
-
   @override
   ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
 }
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WakelockPlus.enable();
+  }
+
+  @override
+  void dispose() {
+    WakelockPlus.disable();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,9 +63,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       );
     }
 
-    // 🚨 RBAC CLIENT ENFORCEMENT: Dynamically build tabs based on Permissions
     final perms = remoteState.permissions;
-    final hasAll = perms.contains('*'); // Super Admin pass
+    final hasAll = perms.contains('*');
 
     final List<Widget> activeScreens = [];
     final List<BottomNavigationBarItem> activeItems = [];
@@ -80,15 +91,44 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       addTab(const OutputMatrixScreen(), CupertinoIcons.slider_horizontal_3, 'Matrix');
     }
 
-    // Handle edge case where a role has absolutely no visual permissions
     if (activeScreens.isEmpty) {
-      return const Scaffold(
-        backgroundColor: Color(0xFF000000),
-        body: Center(child: Text("Your role has no interactive permissions.", style: TextStyle(color: Colors.white54))),
+      return Scaffold(
+        backgroundColor: const Color(0xFF000000),
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(CupertinoIcons.hourglass, color: Colors.white38, size: 48),
+              const SizedBox(height: 24),
+              const Text(
+                  "Your role has no interactive permissions.\nWaiting for Admin assignment...",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white54, height: 1.5, fontSize: 16)
+              ),
+              const SizedBox(height: 32),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF007AFF),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+                ),
+                onPressed: () async {
+                  // 🚨 FIX: Visual feedback ensuring the button executes the forced reconnect
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Syncing with Command Center...'), duration: Duration(seconds: 2)),
+                  );
+                  await ref.read(remoteClientProvider.notifier).refreshPermissions();
+                },
+                icon: const Icon(CupertinoIcons.refresh),
+                label: const Text('Refresh Permissions', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        ),
       );
     }
 
-    // Ensure the index doesn't crash if an admin strips a role while they are looking at it
     final safeIndex = _currentIndex < activeScreens.length ? _currentIndex : 0;
 
     return Scaffold(

@@ -3,11 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/lan_scanner.dart';
 import '../services/remote_client_service.dart';
 import 'dashboard_screen.dart';
-import 'simple_control_screen.dart';
 
 class ConnectionScreen extends ConsumerStatefulWidget {
   const ConnectionScreen({super.key});
-
   @override
   ConsumerState<ConnectionScreen> createState() => _ConnectionScreenState();
 }
@@ -16,31 +14,38 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
   final LanScanner _scanner = LanScanner();
   List<DiscoveredPresenter> _presenters = [];
   bool _isScanning = false;
+  bool _isAutoConnecting = true; // 🚨 Triggers Auto-Reconnect UI on boot
 
   @override
   void initState() {
     super.initState();
-    // 🚨 FIX: Added a slight delay to ensure native iOS services are ready
-    Future.delayed(const Duration(milliseconds: 500), () {
-      _startScanning();
-    });
+    _attemptAutoConnect();
+  }
+
+  void _attemptAutoConnect() async {
+    final success = await ref.read(remoteClientProvider.notifier).tryAutoReconnect();
+    if (success && mounted) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const DashboardScreen()));
+    } else {
+      if (mounted) {
+        setState(() => _isAutoConnecting = false);
+        _startScanning();
+      }
+    }
   }
 
   void _startScanning() async {
     if (!mounted) return;
     setState(() => _isScanning = true);
-
     _scanner.presentersStream.listen((presenters) {
       if (!mounted) return;
       setState(() {
         _presenters = presenters;
       });
     });
-
     await _scanner.startScanning();
   }
 
-  // 🚨 FIX: Allow manual refresh if discovery stalls
   void _refreshScan() async {
     await _scanner.stopScanning();
     setState(() {
@@ -57,7 +62,6 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
 
   void _promptForPin(DiscoveredPresenter presenter) {
     final TextEditingController pinController = TextEditingController();
-
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -96,19 +100,16 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF007AFF)),
               onPressed: () {
-                Navigator.pop(context); // Close Dialog
-
+                Navigator.pop(context);
                 ref.read(remoteClientProvider.notifier).connect(
                     presenter.ipAddress,
                     presenter.port,
                     pinController.text
                 );
-
                 _scanner.stopScanning();
-
                 Navigator.pushReplacement(
                   context,
-                  MaterialPageRoute(builder: (context) => const DashboardScreen()), // <-- Update this!
+                  MaterialPageRoute(builder: (context) => const DashboardScreen()),
                 );
               },
               child: const Text('Connect', style: TextStyle(color: Colors.white)),
@@ -121,13 +122,30 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_isAutoConnecting) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF000000),
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: const [
+              Icon(Icons.shield_rounded, color: Color(0xFF007AFF), size: 48),
+              SizedBox(height: 24),
+              Text('Restoring Trust Connection...', style: TextStyle(color: Colors.white54, fontSize: 16)),
+              SizedBox(height: 24),
+              CircularProgressIndicator(color: Color(0xFF007AFF)),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
-      backgroundColor: const Color(0xFF000000), // Pure OLED black
+      backgroundColor: const Color(0xFF000000),
       appBar: AppBar(
         backgroundColor: const Color(0xFF111111),
         title: const Text('Olive Remote', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         actions: [
-          // 🚨 FIX: Added a manual refresh button
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white54),
             onPressed: _refreshScan,

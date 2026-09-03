@@ -59,10 +59,85 @@ class DeviceRosterScreen extends ConsumerWidget {
     );
   }
 
+  void _showRenameDialog(BuildContext context, WidgetRef ref, PairedDevice device) {
+    final controller = TextEditingController(text: device.deviceName);
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF1C1E24),
+        title: const Text('Rename Device', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Assign a recognizable label for this hardware:', style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 13)),
+            const SizedBox(height: 16),
+            CupertinoTextField(
+              controller: controller,
+              placeholder: "e.g., Kiran's iPhone",
+              placeholderStyle: const TextStyle(color: Color(0xFF717684)),
+              style: const TextStyle(color: Colors.white),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF131417),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFF2B2E36)),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF8A8F9E))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+            onPressed: () {
+              final newName = controller.text.trim();
+              if (newName.isNotEmpty) {
+                ref.read(deviceRosterProvider.notifier).renameDevice(device.deviceId, newName);
+              }
+              Navigator.pop(context);
+            },
+            child: const Text('Save Name', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteDialog(BuildContext context, WidgetRef ref, String deviceId, String deviceName) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF1C1E24),
+        title: const Text('Delete Device Record?', style: TextStyle(color: Colors.redAccent, fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Text(
+          'Are you sure you want to remove "$deviceName"? This device will be forced to re-pair with a new PIN to regain access.',
+          style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF8A8F9E))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () {
+              ref.read(deviceRosterProvider.notifier).deleteDevice(deviceId);
+              Navigator.pop(context);
+            },
+            child: const Text('Delete Permanently', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final devicesAsync = ref.watch(deviceRosterProvider);
-    // 🚨 FIX: Now pulling Roles instead of Operators
     final rolesAsync = ref.watch(rolesProvider);
 
     return Column(
@@ -120,7 +195,13 @@ class DeviceRosterScreen extends ConsumerWidget {
                               border: Border.all(color: device.isBlocked ? Colors.redAccent.withOpacity(0.5) : Colors.tealAccent.withOpacity(0.5), width: 1.5),
                               boxShadow: [BoxShadow(color: device.isBlocked ? Colors.redAccent.withOpacity(0.2) : Colors.tealAccent.withOpacity(0.2), blurRadius: 20)],
                             ),
-                            child: Icon(device.deviceType.contains('iPad') || device.deviceType.contains('Apple') ? CupertinoIcons.device_phone_landscape : CupertinoIcons.device_phone_portrait, color: Colors.white, size: 32),
+                            child: Icon(
+                              device.deviceType.contains('iPad') || device.deviceType.contains('Apple')
+                                  ? CupertinoIcons.device_phone_landscape
+                                  : CupertinoIcons.device_phone_portrait,
+                              color: Colors.white,
+                              size: 32,
+                            ),
                           ),
                           const SizedBox(width: 24),
 
@@ -128,59 +209,104 @@ class DeviceRosterScreen extends ConsumerWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(device.deviceName, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+                                Row(
+                                  children: [
+                                    Text(device.deviceName, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+                                    const SizedBox(width: 8),
+                                    IconButton(
+                                      icon: const Icon(CupertinoIcons.pencil, color: Color(0xFF8A8F9E), size: 16),
+                                      onPressed: () => _showRenameDialog(context, ref, device),
+                                      tooltip: 'Rename Device',
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                    ),
+                                  ],
+                                ),
                                 const SizedBox(height: 6),
                                 Text('${device.deviceType}  •  IP: ${device.ipAddress}', style: const TextStyle(color: Colors.white70, fontSize: 14)),
                                 const SizedBox(height: 4),
-                                Text('Paired: ${device.pairedAt.month}/${device.pairedAt.day}/${device.pairedAt.year}', style: const TextStyle(color: Colors.white38, fontSize: 13)),
+                                Text(
+                                  'ID: ${device.deviceId}  •  Paired: ${device.pairedAt.month}/${device.pairedAt.day}/${device.pairedAt.year}',
+                                  style: const TextStyle(color: Colors.white38, fontSize: 13),
+                                ),
                               ],
                             ),
                           ),
 
-                          // 🚨 FIX: Mapping the Dropdown to Roles
+                          // Dynamic Role Dropdown
                           if (!device.isBlocked)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 16),
                               margin: const EdgeInsets.only(right: 16),
                               decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white10)),
                               child: rolesAsync.when(
-                                  loading: () => const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                                  error: (_, __) => const Text('Error', style: TextStyle(color: Colors.white54)),
-                                  data: (roles) {
-                                    return DropdownButtonHideUnderline(
-                                      child: DropdownButton<String>(
-                                        dropdownColor: const Color(0xFF1E1E1E),
-                                        value: roles.any((r) => r.id == device.linkedUserId) ? device.linkedUserId : null,
-                                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                                        hint: const Text('Assign Role', style: TextStyle(color: Colors.white54)),
-                                        onChanged: (newRoleId) {
-                                          if (newRoleId != null) {
-                                            ref.read(deviceRosterProvider.notifier).assignOperator(device.deviceId, newRoleId);
-                                          }
-                                        },
-                                        items: roles.map((role) {
-                                          return DropdownMenuItem(value: role.id, child: Text(role.name));
-                                        }).toList(),
-                                      ),
-                                    );
-                                  }
+                                loading: () => const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                                error: (_, __) => const Text('Error', style: TextStyle(color: Colors.white54)),
+                                data: (roles) {
+                                  return DropdownButtonHideUnderline(
+                                    child: DropdownButton<String>(
+                                      dropdownColor: const Color(0xFF1E1E1E),
+                                      value: roles.any((r) => r.id == device.linkedUserId) ? device.linkedUserId : null,
+                                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                                      hint: const Text('Assign Role', style: TextStyle(color: Colors.white54)),
+                                      onChanged: (newRoleId) {
+                                        if (newRoleId != null) {
+                                          ref.read(deviceRosterProvider.notifier).assignOperator(device.deviceId, newRoleId);
+                                        }
+                                      },
+                                      items: roles.map((role) {
+                                        return DropdownMenuItem(value: role.id, child: Text(role.name));
+                                      }).toList(),
+                                    ),
+                                  );
+                                },
                               ),
                             ),
 
+                          // Revoke / Restore Toggle
                           if (!device.isBlocked)
                             ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent.withOpacity(0.15), foregroundColor: Colors.redAccent, elevation: 0, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Colors.redAccent.withOpacity(0.4)))),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.redAccent.withOpacity(0.15),
+                                foregroundColor: Colors.redAccent,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Colors.redAccent.withOpacity(0.4))),
+                              ),
                               onPressed: () => ref.read(deviceRosterProvider.notifier).toggleBlock(device.deviceId, true),
-                              icon: const Icon(CupertinoIcons.nosign, size: 20),
+                              icon: const Icon(CupertinoIcons.nosign, size: 18),
                               label: const Text('Revoke', style: TextStyle(fontWeight: FontWeight.bold)),
                             )
                           else
                             ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(backgroundColor: Colors.white.withOpacity(0.08), foregroundColor: Colors.white, elevation: 0, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Colors.white.withOpacity(0.15)))),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.white.withOpacity(0.08),
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Colors.white.withOpacity(0.15))),
+                              ),
                               onPressed: () => ref.read(deviceRosterProvider.notifier).toggleBlock(device.deviceId, false),
-                              icon: const Icon(CupertinoIcons.refresh_circled, size: 20),
+                              icon: const Icon(CupertinoIcons.refresh_circled, size: 18),
                               label: const Text('Restore', style: TextStyle(fontWeight: FontWeight.bold)),
-                            )
+                            ),
+
+                          const SizedBox(width: 12),
+
+                          // 🚨 DELETE BUTTON: Permanently removes duplicate/ghost records
+                          IconButton(
+                            icon: const Icon(CupertinoIcons.trash, color: Colors.redAccent, size: 20),
+                            onPressed: () => _confirmDeleteDialog(context, ref, device.deviceId, device.deviceName),
+                            tooltip: 'Delete Device',
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.redAccent.withOpacity(0.1),
+                              padding: const EdgeInsets.all(14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(color: Colors.redAccent.withOpacity(0.3)),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),

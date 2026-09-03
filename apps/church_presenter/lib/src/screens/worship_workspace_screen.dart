@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lumen_design/lumen_design.dart';
@@ -14,15 +15,145 @@ import 'package:rendering_engine/rendering_engine.dart';
 import 'package:songs_engine/src/acquisition/content_provider.dart';
 import 'package:songs_engine/src/acquisition/acquisition_orchestrator.dart';
 
+// =============================================================================
+// REFLOW TRANSACTION STATE & CONTROLLER (Embedded for modularity)
+// =============================================================================
+
+class ReflowState {
+  final WorshipContent draft;
+  final List<WorshipContent> undoStack;
+  final List<WorshipContent> redoStack;
+  final bool isDirty;
+  final int? focusedSectionIndex;
+  final int structureVersion; // Prevents text fields from resetting mid-keystroke
+
+  ReflowState({required this.draft, required this.undoStack, required this.redoStack, required this.isDirty, this.focusedSectionIndex, required this.structureVersion});
+
+  ReflowState copyWith({WorshipContent? draft, List<WorshipContent>? undoStack, List<WorshipContent>? redoStack, bool? isDirty, int? focusedSectionIndex, bool clearFocus = false, int? structureVersion}) {
+    return ReflowState(
+      draft: draft ?? this.draft, undoStack: undoStack ?? this.undoStack, redoStack: redoStack ?? this.redoStack, isDirty: isDirty ?? this.isDirty,
+      focusedSectionIndex: clearFocus ? null : (focusedSectionIndex ?? this.focusedSectionIndex), structureVersion: structureVersion ?? this.structureVersion,
+    );
+  }
+}
+
+class ReflowController extends Notifier<ReflowState?> {
+  @override
+  ReflowState? build() => null;
+
+  void initialize(WorshipContent content) {
+    state = ReflowState(draft: content.copyWith(), undoStack: [], redoStack: [], isDirty: false, structureVersion: 0);
+  }
+
+  void _commitMutation(List<ContentSection> newSections, {int? newFocusIndex, bool isStructural = true}) {
+    if (state == null) return;
+    final newUndo = List<WorshipContent>.from(state!.undoStack)..add(state!.draft);
+    if (newUndo.length > 50) newUndo.removeAt(0);
+    final newDraft = state!.draft.copyWith(masterSections: newSections);
+    state = state!.copyWith(draft: newDraft, undoStack: newUndo, redoStack: [], isDirty: true, focusedSectionIndex: newFocusIndex, structureVersion: isStructural ? state!.structureVersion + 1 : state!.structureVersion);
+  }
+
+  void updateText(int sectionIndex, String newText) {
+    if (state == null) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    if (sections[sectionIndex].contentRaw == newText) return;
+    sections[sectionIndex] = ContentSection(id: sections[sectionIndex].id, type: sections[sectionIndex].type, name: sections[sectionIndex].name, contentRaw: newText, sortOrder: sections[sectionIndex].sortOrder, repeatCount: sections[sectionIndex].repeatCount);
+    _commitMutation(sections, newFocusIndex: sectionIndex, isStructural: false); // isStructural false preserves typing
+  }
+
+  void splitSlide(int sectionIndex, int cursorPosition) {
+    if (state == null) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    final sec = sections[sectionIndex];
+    final text = sec.contentRaw;
+    final safeCursor = cursorPosition.clamp(0, text.length);
+    sections[sectionIndex] = ContentSection(id: sec.id, type: sec.type, name: sec.name, contentRaw: text.substring(0, safeCursor).trim(), sortOrder: sec.sortOrder, repeatCount: sec.repeatCount);
+    sections.insert(sectionIndex + 1, ContentSection(id: const Uuid().v4(), type: sec.type, name: sec.name, contentRaw: text.substring(safeCursor).trim(), sortOrder: sec.sortOrder + 1, repeatCount: sec.repeatCount));
+    _commitMutation(sections, newFocusIndex: sectionIndex + 1, isStructural: true);
+  }
+
+  void mergeWithPrevious(int sectionIndex) {
+    if (state == null || sectionIndex <= 0) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    final prev = sections[sectionIndex - 1];
+    final curr = sections[sectionIndex];
+    sections[sectionIndex - 1] = ContentSection(id: prev.id, type: prev.type, name: prev.name, contentRaw: '${prev.contentRaw}\n${curr.contentRaw}'.trim(), sortOrder: prev.sortOrder, repeatCount: prev.repeatCount);
+    sections.removeAt(sectionIndex);
+    _commitMutation(sections, newFocusIndex: sectionIndex - 1, isStructural: true);
+  }
+
+  void changeGroup(int sectionIndex, String newGroupName) {
+    if (state == null) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    final currentGroupName = sections[sectionIndex].name;
+    int startIndex = sectionIndex;
+    while (startIndex > 0 && sections[startIndex - 1].name == currentGroupName) startIndex--;
+    int endIndex = sectionIndex;
+    while (endIndex < sections.length - 1 && sections[endIndex + 1].name == currentGroupName) endIndex++;
+    for (int i = startIndex; i <= endIndex; i++) {
+      sections[i] = ContentSection(id: sections[i].id, type: sections[i].type, name: newGroupName, contentRaw: sections[i].contentRaw, sortOrder: sections[i].sortOrder, repeatCount: sections[i].repeatCount);
+    }
+    _commitMutation(sections, newFocusIndex: sectionIndex, isStructural: true);
+  }
+
+  void duplicateSlide(int sectionIndex) {
+    if (state == null) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    sections.insert(sectionIndex + 1, ContentSection(id: const Uuid().v4(), type: sections[sectionIndex].type, name: sections[sectionIndex].name, contentRaw: sections[sectionIndex].contentRaw, sortOrder: sections[sectionIndex].sortOrder + 1, repeatCount: sections[sectionIndex].repeatCount));
+    _commitMutation(sections, newFocusIndex: sectionIndex + 1, isStructural: true);
+  }
+
+  void deleteSlide(int sectionIndex) {
+    if (state == null) return;
+    final sections = List<ContentSection>.from(state!.draft.masterSections);
+    sections.removeAt(sectionIndex);
+    _commitMutation(sections, isStructural: true);
+  }
+
+  void undo() {
+    if (state == null || state!.undoStack.isEmpty) return;
+    final newUndo = List<WorshipContent>.from(state!.undoStack);
+    final prevDraft = newUndo.removeLast();
+    final newRedo = List<WorshipContent>.from(state!.redoStack)..add(state!.draft);
+    state = state!.copyWith(draft: prevDraft, undoStack: newUndo, redoStack: newRedo, structureVersion: state!.structureVersion + 1);
+  }
+
+  void redo() {
+    if (state == null || state!.redoStack.isEmpty) return;
+    final newRedo = List<WorshipContent>.from(state!.redoStack);
+    final nextDraft = newRedo.removeLast();
+    final newUndo = List<WorshipContent>.from(state!.undoStack)..add(state!.draft);
+    state = state!.copyWith(draft: nextDraft, undoStack: newUndo, redoStack: newRedo, structureVersion: state!.structureVersion + 1);
+  }
+
+  Future<void> save() async {
+    if (state == null) return;
+    final repo = ref.read(worshipContentRepositoryProvider);
+    final finalContent = state!.draft.copyWith(isTransient: false);
+    await repo.saveContent(finalContent);
+    state = state!.copyWith(isDirty: false);
+  }
+}
+
+final reflowControllerProvider = NotifierProvider<ReflowController, ReflowState?>(ReflowController.new);
+
+// Exact ProPresenter Semantic Colors
 Color _getGlobalSectionColor(String sectionName) {
   final lower = sectionName.toLowerCase();
-  if (lower.contains('verse')) return const Color(0xFF1976D2);
-  if (lower.contains('chorus')) return const Color(0xFFC62828);
-  if (lower.contains('bridge')) return const Color(0xFF6A1B9A);
-  if (lower.contains('pre')) return const Color(0xFFE65100);
-  if (lower.contains('tag') || lower.contains('end')) return const Color(0xFF2E7D32);
-  return const Color(0xFFaEE2FF);
+  if (lower.contains('verse') || lower.contains('v') && lower.contains(RegExp(r'\d'))) return const Color(0xFF2079D6);
+  if (lower.contains('chorus')) return const Color(0xFFC72844);
+  if (lower.contains('bridge')) return const Color(0xFFD67B20);
+  if (lower.contains('pre')) return const Color(0xFFD67B20);
+  if (lower.contains('tag') || lower.contains('end')) return const Color(0xFF16A34A);
+  if (lower.contains('intro') || lower.contains('outro') || lower.contains('ending')) return const Color(0xFFA4A62A);
+  if (lower.contains('interlude') || lower.contains('vamp') || lower.contains('turnaround')) return const Color(0xFF22B455);
+  if (lower.contains('blank')) return const Color(0xFF000000);
+  return const Color(0xFF606060);
 }
+
+// =============================================================================
+// MAIN WORKSPACE SCREEN
+// =============================================================================
 
 class WorshipWorkspaceScreen extends ConsumerStatefulWidget {
   const WorshipWorkspaceScreen({super.key});
@@ -41,6 +172,11 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
   bool _isReflowMode = false;
   bool _isAcquiring = false;
   int? _hoveredSlideIndex;
+
+  // Reflow Resizer State
+  double _reflowLeftPanelWidth = 500.0;
+  double _reflowTextScale = 1.0;
+  double _reflowGridDensity = 0.5;
 
   VideoPlayerController? _thumbnailController;
   VideoPlayerController? _hoverController;
@@ -254,6 +390,8 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
         });
         ref.read(activeArrangementIdProvider.notifier).state = null;
         ref.read(selectedWorshipContentProvider.notifier).state = transientContent;
+        // Auto-init reflow for imports
+        ref.read(reflowControllerProvider.notifier).initialize(transientContent);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -328,7 +466,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _buildLibraryPane(),
-                  Expanded(child: _buildActionCanvas()),
+                  Expanded(child: _buildActionCanvas()), // 🚨 INLINE REFLOW NOW LIVES HERE
                   if (_isInspectorOpen && !_isReflowMode) _buildInspectorPane(),
                 ],
               ),
@@ -441,17 +579,27 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
               child: Container(
                 color: const Color(0xFF0F0F0F),
                 child: _isReflowMode
-                    ? Row(
+                    ? Column(
                   children: [
-                    Expanded(flex: 1, child: _ReflowEditorPane(content: deepContent)),
-                    Container(width: 1, color: Colors.white10),
                     Expanded(
-                      flex: 1,
-                      child: Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: _buildDenseSlideGrid(compact: true),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 🚨 REFLOW TEXT PANEL
+                          SizedBox(width: _reflowLeftPanelWidth, child: _ReflowTextPanel(textScale: _reflowTextScale)),
+                          MouseRegion(
+                            cursor: SystemMouseCursors.resizeLeftRight,
+                            child: GestureDetector(
+                              onHorizontalDragUpdate: (d) => setState(() => _reflowLeftPanelWidth = (_reflowLeftPanelWidth + d.delta.dx).clamp(300.0, 1000.0)),
+                              child: Container(width: 8, color: Colors.black, child: Center(child: Container(width: 2, color: Colors.white12))),
+                            ),
+                          ),
+                          // 🚨 REFLOW GRID PANEL
+                          Expanded(child: _ReflowGridPanel(gridDensity: _reflowGridDensity)),
+                        ],
                       ),
                     ),
+                    _buildReflowToolbar(),
                   ],
                 )
                     : Padding(
@@ -465,6 +613,34 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
       },
       loading: () => const Center(child: CircularProgressIndicator(color: LumenColors.primary)),
       error: (err, _) => Center(child: Text('Error fetching lyrics: $err', style: const TextStyle(color: LumenColors.error))),
+    );
+  }
+
+  Widget _buildReflowToolbar() {
+    final state = ref.watch(reflowControllerProvider);
+    return Container(
+      height: 48, padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: const BoxDecoration(color: Color(0xFF1E1E1E), border: Border(top: BorderSide(color: Colors.white10))),
+      child: Row(
+        children: [
+          IconButton(icon: const Icon(Icons.undo_rounded, color: Colors.white54, size: 18), onPressed: state?.undoStack.isNotEmpty == true ? () => ref.read(reflowControllerProvider.notifier).undo() : null, tooltip: 'Undo'),
+          IconButton(icon: const Icon(Icons.redo_rounded, color: Colors.white54, size: 18), onPressed: state?.redoStack.isNotEmpty == true ? () => ref.read(reflowControllerProvider.notifier).redo() : null, tooltip: 'Redo'),
+          const SizedBox(width: 16),
+          const Icon(Icons.text_fields_rounded, color: Colors.white38, size: 16), const SizedBox(width: 8),
+          SizedBox(width: 120, child: SliderTheme(data: SliderThemeData(thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5), trackHeight: 2, activeTrackColor: Colors.white54, thumbColor: Colors.white), child: Slider(value: _reflowTextScale, min: 0.5, max: 2.0, onChanged: (v) => setState(() => _reflowTextScale = v)))),
+          const SizedBox(width: 16),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.white10, foregroundColor: Colors.white, minimumSize: const Size(0, 28), padding: const EdgeInsets.symmetric(horizontal: 12)),
+            onPressed: () {
+              if (state != null) ref.read(reflowControllerProvider.notifier).splitSlide(state.focusedSectionIndex ?? state.draft.masterSections.length - 1, state.draft.masterSections.last.contentRaw.length);
+            },
+            icon: const Icon(Icons.keyboard_return_rounded, size: 14), label: const Text('Insert Slide Break (Alt+Enter)', style: TextStyle(fontSize: 11)),
+          ),
+          const Spacer(),
+          const Icon(Icons.grid_view_rounded, color: Colors.white38, size: 16), const SizedBox(width: 8),
+          SizedBox(width: 120, child: SliderTheme(data: SliderThemeData(thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5), trackHeight: 2, activeTrackColor: Colors.white54, thumbColor: Colors.white), child: Slider(value: _reflowGridDensity, min: 0.2, max: 1.0, onChanged: (v) => setState(() => _reflowGridDensity = v)))),
+        ],
+      ),
     );
   }
 
@@ -604,9 +780,22 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
               child: Row(
                 children: [
                   if (_isReflowMode) ...[
+                    _actionIconButton(Icons.undo_rounded, '', Colors.white, onTap: () => ref.read(reflowControllerProvider.notifier).undo()),
+                    const SizedBox(width: 8),
+                    _actionIconButton(Icons.save_rounded, 'Save Edits', LumenColors.success, isFilled: true, onTap: () async {
+                      await ref.read(reflowControllerProvider.notifier).save();
+                      final finalContent = ref.read(reflowControllerProvider)!.draft;
+                      ref.read(selectedWorshipContentProvider.notifier).state = finalContent;
+                      ref.invalidate(activeWorshipContentProvider);
+                      ref.invalidate(generatedSlidesProvider);
+                      setState(() => _isReflowMode = false);
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Song saved.', style: TextStyle(color: Colors.white)), backgroundColor: LumenColors.success));
+                    }),
+                    const SizedBox(width: 8),
+                  ] else if (content.isTransient) ...[
                     _actionIconButton(
                         Icons.save_rounded,
-                        content.isTransient ? 'Save to Database' : 'Save Edits',
+                        'Save to Database',
                         LumenColors.success,
                         isFilled: true,
                         onTap: () async {
@@ -720,7 +909,10 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
                       _isReflowMode ? LumenColors.accentBlue : Colors.white,
                       onTap: () => setState(() {
                         _isReflowMode = !_isReflowMode;
-                        if (_isReflowMode) _isInspectorOpen = false;
+                        if (_isReflowMode) {
+                          _isInspectorOpen = false;
+                          ref.read(reflowControllerProvider.notifier).initialize(content);
+                        }
                       })
                   ),
                   const SizedBox(width: 8),
@@ -748,7 +940,7 @@ class _WorshipWorkspaceScreenState extends ConsumerState<WorshipWorkspaceScreen>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(color: isFilled ? color.withOpacity(0.2) : (color == LumenColors.accentBlue ? color.withOpacity(0.1) : Colors.transparent), borderRadius: BorderRadius.circular(6), border: Border.all(color: isFilled || color == LumenColors.accentBlue ? color : Colors.white10)),
-        child: Row(children: [Icon(icon, color: color, size: 14), const SizedBox(width: 6), Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold))]),
+        child: Row(children: [Icon(icon, color: color, size: 14), if (label.isNotEmpty) ...[const SizedBox(width: 6), Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold))]]),
       ),
     );
   }
@@ -1600,127 +1792,433 @@ class _ArrangementBuilderDialogState extends State<_ArrangementBuilderDialog> {
   }
 }
 
-class _ReflowEditorPane extends ConsumerStatefulWidget {
-  final WorshipContent content;
-  const _ReflowEditorPane({required this.content});
+// =============================================================================
+// REFLOW TEXT PANEL
+// =============================================================================
+
+class _ReflowTextPanel extends ConsumerStatefulWidget {
+  final double textScale;
+  const _ReflowTextPanel({required this.textScale});
 
   @override
-  ConsumerState<_ReflowEditorPane> createState() => _ReflowEditorPaneState();
+  ConsumerState<_ReflowTextPanel> createState() => _ReflowTextPanelState();
 }
 
-class _ReflowEditorPaneState extends ConsumerState<_ReflowEditorPane> {
-  final Map<String, TextEditingController> _controllers = {};
-  Timer? _debounceTimer;
-
-  @override
-  void didUpdateWidget(covariant _ReflowEditorPane oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.content.id != widget.content.id) {
-      _debounceTimer?.cancel();
-      _controllers.forEach((_, c) => c.dispose());
-      _controllers.clear();
-    }
-  }
+class _ReflowTextPanelState extends ConsumerState<_ReflowTextPanel> {
+  final ScrollController _scrollController = ScrollController();
+  final Map<int, TextEditingController> _controllers = {};
+  final Map<int, FocusNode> _focusNodes = {};
+  int _lastStructureVersion = -1;
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
-    for (var c in _controllers.values) {
-      c.dispose();
-    }
+    _scrollController.dispose();
+    for (var c in _controllers.values) { c.dispose(); }
+    for (var f in _focusNodes.values) { f.dispose(); }
     super.dispose();
   }
 
-  void _updateContent() {
-    if (_debounceTimer?.isActive ?? false) _debounceTimer!.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 400), () {
-      final updatedSections = widget.content.masterSections.map((sec) {
-        final ctrl = _controllers[sec.id];
-        if (ctrl != null) {
-          final newRaw = ctrl.text.replaceAll('\n', '<br>');
-          return ContentSection(
-              id: sec.id, type: sec.type, name: sec.name, contentRaw: newRaw, sortOrder: sec.sortOrder, repeatCount: sec.repeatCount
-          );
-        }
-        return sec;
-      }).toList();
+  void _handleKeyPress(KeyEvent event, int index, String text) {
+    if (event is! KeyDownEvent) return;
+    final ctrl = ref.read(reflowControllerProvider.notifier);
 
-      final newArrangements = widget.content.arrangements.map((a) {
-        return ContentArrangement(
-          id: a.id, contentId: a.contentId, name: a.name, isMaster: a.isMaster,
-          orderedSections: a.orderedSections.map((oSec) {
-            return updatedSections.firstWhere((mSec) => mSec.id == oSec.id, orElse: () => oSec);
-          }).toList(),
-        );
-      }).toList();
+    if (event.logicalKey == LogicalKeyboardKey.enter && HardwareKeyboard.instance.isAltPressed) {
+      final cursor = _controllers[index]?.selection.baseOffset ?? text.length;
+      ctrl.splitSlide(index, cursor);
+      return;
+    }
 
-      final updatedContent = WorshipContent(
-        id: widget.content.id, parentId: widget.content.parentId, title: widget.content.title,
-        type: widget.content.type, language: widget.content.language, createdAt: widget.content.createdAt,
-        modifiedAt: widget.content.modifiedAt, metadata: widget.content.metadata,
-        masterSections: updatedSections, arrangements: newArrangements,
-        isTransient: widget.content.isTransient,
-      );
-
-      ref.read(selectedWorshipContentProvider.notifier).state = updatedContent;
-    });
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      final cursor = _controllers[index]?.selection.baseOffset ?? -1;
+      if (cursor == 0 && index > 0) {
+        ctrl.mergeWithPrevious(index);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: LumenColors.backgroundDark,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(16),
-        itemCount: widget.content.masterSections.length,
-        itemBuilder: (context, index) {
-          final sec = widget.content.masterSections[index];
+    final state = ref.watch(reflowControllerProvider);
+    if (state == null) return const SizedBox.shrink();
 
-          if (!_controllers.containsKey(sec.id)) {
-            _controllers[sec.id] = TextEditingController(text: sec.contentRaw.replaceAll(RegExp(r'<br>', caseSensitive: false), '\n'));
-          }
+    final sections = state.draft.masterSections;
+
+    final forceSync = state.structureVersion != _lastStructureVersion;
+    if (forceSync) _lastStructureVersion = state.structureVersion;
+
+    return Container(
+      color: const Color(0xFF1F1F1F),
+      child: ListView.builder(
+        controller: _scrollController,
+        itemCount: sections.length,
+        itemBuilder: (context, index) {
+          final sec = sections[index];
           final color = _getGlobalSectionColor(sec.name);
+          bool isFirstInGroup = index == 0 || sections[index - 1].name != sec.name;
+          final rowBgColor = index % 2 == 0 ? const Color(0xFF2A2A2A) : const Color(0xFF222222);
+
+          _controllers.putIfAbsent(index, () => TextEditingController());
+          _focusNodes.putIfAbsent(index, () => FocusNode());
+
+          if (forceSync) {
+            final oldSelection = _controllers[index]!.selection;
+            _controllers[index]!.text = sec.contentRaw;
+            if (oldSelection.isValid && oldSelection.baseOffset <= sec.contentRaw.length) {
+              _controllers[index]!.selection = oldSelection;
+            }
+          }
+
+          if (state.focusedSectionIndex == index && !_focusNodes[index]!.hasFocus) {
+            _focusNodes[index]!.requestFocus();
+          }
 
           return Container(
-            key: ValueKey(sec.id),
-            margin: const EdgeInsets.only(bottom: 16),
-            decoration: BoxDecoration(
-              color: LumenColors.surfaceElevatedDark,
-              border: Border(left: BorderSide(color: color, width: 4)),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(color: color.withOpacity(0.1)),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(sec.name, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold)),
-                      Text('Section ${index + 1}', style: const TextStyle(color: Colors.white38, fontSize: 10)),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: TextField(
-                    controller: _controllers[sec.id],
-                    onChanged: (val) => _updateContent(),
-                    maxLines: null,
-                    style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.5),
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.zero,
+            color: rowBgColor,
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    child: Stack(
+                      children: [
+                        Positioned(right: 0, top: 0, bottom: 0, child: Container(width: 4, color: color)),
+                        if (isFirstInGroup)
+                          Positioned(
+                            right: 4, top: 0,
+                            child: Container(
+                              decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.only(topLeft: Radius.circular(4), bottomLeft: Radius.circular(4))),
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                              child: RotatedBox(quarterTurns: 3, child: Text(sec.name, style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold, letterSpacing: 1.0))),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(width: 30, padding: const EdgeInsets.only(top: 14), alignment: Alignment.topCenter, child: Text('${index + 1}.', style: const TextStyle(color: Colors.white38, fontSize: 13, fontWeight: FontWeight.bold))),
+                        Expanded(
+                          child: Focus(
+                            onKeyEvent: (node, event) {
+                              _handleKeyPress(event, index, sec.contentRaw);
+                              return KeyEventResult.ignored;
+                            },
+                            child: TextField(
+                              controller: _controllers[index],
+                              focusNode: _focusNodes[index],
+                              maxLines: null,
+                              style: TextStyle(color: Colors.white, fontSize: 16 * widget.textScale, height: 1.5),
+                              decoration: const InputDecoration(border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.fromLTRB(0, 14, 16, 14)),
+                              onChanged: (val) => ref.read(reflowControllerProvider.notifier).updateText(index, val),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// REFLOW GRID PANEL
+// =============================================================================
+
+class _ReflowGridPanel extends ConsumerWidget {
+  final double gridDensity;
+  const _ReflowGridPanel({required this.gridDensity});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(reflowControllerProvider);
+    if (state == null) return const SizedBox.shrink();
+
+    final sections = state.draft.masterSections;
+
+    return Container(
+      color: const Color(0xFF141414),
+      child: GridView.builder(
+        padding: const EdgeInsets.all(16),
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 180.0 + (gridDensity * 250.0),
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          childAspectRatio: 16 / 10,
+        ),
+        itemCount: sections.length,
+        itemBuilder: (context, index) {
+          final sec = sections[index];
+          final color = _getGlobalSectionColor(sec.name);
+          final isFocused = state.focusedSectionIndex == index;
+
+          bool isFirstInGroup = index == 0 || sections[index - 1].name != sec.name;
+          String hotkey = sec.name.substring(0, 1).toUpperCase();
+          if (sec.name.contains(RegExp(r'[0-9]'))) {
+            hotkey += sec.name.replaceAll(RegExp(r'[^0-9]'), '');
+          }
+
+          return GestureDetector(
+            onSecondaryTapUp: (d) => _ReflowContextMenu.showForSlide(context, ref, index, d.globalPosition, sec.name),
+            onTap: () {
+              ref.read(reflowControllerProvider.notifier)._commitMutation(sections, newFocusIndex: index, isStructural: false);
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E1E),
+                border: Border.all(color: isFocused ? Colors.blueAccent : Colors.transparent, width: isFocused ? 2 : 0),
+              ),
+              child: Column(
+                children: [
+                  if (isFirstInGroup)
+                    Container(
+                      height: 24, color: color, padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(2)),
+                            child: Text(hotkey, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text('${index + 1} ${sec.name}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
+                        ],
+                      ),
+                    )
+                  else
+                    Container(
+                      height: 24, padding: const EdgeInsets.symmetric(horizontal: 8), alignment: Alignment.centerLeft,
+                      decoration: BoxDecoration(color: const Color(0xFF1E1E1E), border: Border(top: BorderSide(color: color, width: 3))),
+                      child: Text('${index + 1}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        Positioned.fill(child: CustomPaint(painter: _CheckerboardPainter())),
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 12.0),
+                            child: Text(
+                                sec.contentRaw, textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold, height: 1.4),
+                                maxLines: 5, overflow: TextOverflow.ellipsis
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _CheckerboardPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double sq = 10.0;
+    final Paint pL = Paint()..color = const Color(0xFF2A2A2A);
+    final Paint pD = Paint()..color = const Color(0xFF222222);
+
+    for (double y = 0; y < size.height; y += sq) {
+      for (double x = 0; x < size.width; x += sq) {
+        canvas.drawRect(Rect.fromLTWH(x, y, sq, sq), ((x / sq).floor() + (y / sq).floor()) % 2 == 0 ? pL : pD);
+      }
+    }
+  }
+  @override
+  bool shouldRepaint(covariant CustomPainter old) => false;
+}
+
+// =============================================================================
+// REFLOW CONTEXT MENU (macOS Flyout Clone)
+// =============================================================================
+
+class _ReflowContextMenu {
+  static void showForSlide(BuildContext context, WidgetRef ref, int index, Offset position, String currentGroupName) {
+    showDialog(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (ctx) => Stack(
+        children: [
+          Positioned(
+            left: position.dx,
+            top: position.dy,
+            child: _ProContextMenuWidget(
+              index: index,
+              currentGroupName: currentGroupName,
+              onAction: (action) {
+                Navigator.pop(ctx);
+                if (action == 'duplicate') ref.read(reflowControllerProvider.notifier).duplicateSlide(index);
+                if (action == 'delete') ref.read(reflowControllerProvider.notifier).deleteSlide(index);
+              },
+              onGroupChanged: (groupName) {
+                Navigator.pop(ctx);
+                ref.read(reflowControllerProvider.notifier).changeGroup(index, groupName);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProContextMenuWidget extends StatefulWidget {
+  final int index;
+  final String currentGroupName;
+  final ValueChanged<String> onAction;
+  final ValueChanged<String> onGroupChanged;
+
+  const _ProContextMenuWidget({required this.index, required this.currentGroupName, required this.onAction, required this.onGroupChanged});
+
+  @override
+  State<_ProContextMenuWidget> createState() => _ProContextMenuWidgetState();
+}
+
+class _ProContextMenuWidgetState extends State<_ProContextMenuWidget> {
+  bool _isGroupHovered = false;
+
+  final List<String> _groupTypes = [
+    'Verse', 'Verse 1', 'Verse 2', 'Verse 3', 'Verse 4', 'Verse 5', 'Verse 6',
+    'Chorus', 'Chorus 1', 'Chorus 2', 'Chorus 3', 'Chorus 4',
+    'Bridge', 'Bridge 1', 'Bridge 2', 'Bridge 3',
+    'PreChorus', 'Tag', 'Intro', 'Ending', 'Outro', 'Interlude', 'Vamp', 'Turnaround', 'Blank'
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Main Menu
+          Container(
+            width: 220,
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFF282828), // macOS Dark Menu Color
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.black54),
+              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 15, spreadRadius: 2)],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _menuItem('Edit Slide'),
+                _menuItem('Disable', color: Colors.white54),
+                const Divider(color: Colors.white12, height: 12),
+                _menuItem('Themes', isFlyout: true),
+                _menuItem('Transitions...', isFlyout: true),
+                _menuItem('Hot Key...'),
+                _menuItem('Go to Next Timer...'),
+                const Divider(color: Colors.white12, height: 12),
+                _menuItem('Add Action', isFlyout: true),
+                _menuItem('Add Media Action...', isFlyout: true),
+
+                // Group Flyout Trigger
+                MouseRegion(
+                  onEnter: (_) => setState(() => _isGroupHovered = true),
+                  onExit: (_) {},
+                  child: Container(
+                    color: _isGroupHovered ? const Color(0xFF0058D1) : Colors.transparent,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: Row(
+                      children: [
+                        const Expanded(child: Text('Group', style: TextStyle(color: Colors.white, fontSize: 13))),
+                        const Icon(Icons.arrow_right_rounded, color: Colors.white, size: 16),
+                      ],
+                    ),
+                  ),
+                ),
+
+                _menuItem('Label', isFlyout: true),
+                const Divider(color: Colors.white12, height: 12),
+                _menuItem('Copy Text Style'),
+                _menuItem('Paste Text Style', color: Colors.white38),
+                const Divider(color: Colors.white12, height: 12),
+                _menuItem('Cut', icon: Icons.cut_rounded),
+                _menuItem('Copy', icon: Icons.copy_rounded),
+                _menuItem('Paste', icon: Icons.paste_rounded),
+                _menuItem('Duplicate', icon: Icons.control_point_duplicate_rounded, onTap: () => widget.onAction('duplicate')),
+                _menuItem('Delete', icon: Icons.delete_rounded, color: const Color(0xFFFF453A), onTap: () => widget.onAction('delete')),
+              ],
+            ),
+          ),
+
+          // Flyout Submenu
+          if (_isGroupHovered)
+            Container(
+              width: 180,
+              margin: const EdgeInsets.only(left: 4, top: 180),
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF282828),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.black54),
+                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 15, spreadRadius: 2)],
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _menuItem('Edit...'),
+                    _menuItem('Ungroup'),
+                    const Divider(color: Colors.white12, height: 12),
+                    ..._groupTypes.map((type) => InkWell(
+                      onTap: () => widget.onGroupChanged(type),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Row(
+                          children: [
+                            Container(width: 14, height: 14, color: _getGlobalSectionColor(type)),
+                            const SizedBox(width: 12),
+                            Text(type, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                            const Spacer(),
+                            if (widget.currentGroupName == type) const Icon(Icons.check, color: Colors.white, size: 14),
+                          ],
+                        ),
+                      ),
+                    )),
+                    const Divider(color: Colors.white12, height: 12),
+                    _menuItem('Settings'),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _menuItem(String title, {IconData? icon, Color color = Colors.white, bool isFlyout = false, VoidCallback? onTap}) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Row(
+          children: [
+            if (icon != null) ...[Icon(icon, size: 14, color: color), const SizedBox(width: 8)],
+            Expanded(child: Text(title, style: TextStyle(color: color, fontSize: 13))),
+            if (isFlyout) Icon(Icons.arrow_right_rounded, size: 16, color: color),
+          ],
+        ),
       ),
     );
   }

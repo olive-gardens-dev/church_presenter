@@ -65,7 +65,6 @@ final cloudSyncProvider = FutureProvider<CloudSyncManager>((ref) async {
   final cloudManager = CloudSyncManager(localTrustManager: localTrustManager);
 
   await cloudManager.init();
-
   cloudManager.performFullSync();
 
   Timer.periodic(const Duration(minutes: 5), (timer) {
@@ -81,7 +80,6 @@ class DeviceRosterNotifier extends AsyncNotifier<List<PairedDevice>> {
 
   @override
   Future<List<PairedDevice>> build() async {
-    // 🚨 SILENT BACKGROUND POLLING: Updates UI live without manual refresh
     _pollingTimer ??= Timer.periodic(const Duration(seconds: 2), (_) => _refreshBackground());
     ref.onDispose(() => _pollingTimer?.cancel());
     return _fetchDevices();
@@ -119,11 +117,30 @@ class DeviceRosterNotifier extends AsyncNotifier<List<PairedDevice>> {
     cloud.syncDevicesToCloud();
   }
 
-  // 🚨 NEW: Dynamic Role Assignment
   Future<void> assignOperator(String deviceId, String operatorId) async {
     final manager = await ref.read(deviceTrustManagerProvider.future);
     await manager.assignOperatorToDevice(deviceId, operatorId);
     await _refreshBackground();
+  }
+
+  // 🚨 DELETE DEVICE: Removes device permanently from local DB and triggers cloud sync
+  Future<void> deleteDevice(String deviceId) async {
+    final manager = await ref.read(deviceTrustManagerProvider.future);
+    await manager.deleteDevice(deviceId);
+    await _refreshBackground();
+
+    final cloud = await ref.read(cloudSyncProvider.future);
+    cloud.syncDevicesToCloud();
+  }
+
+  // 🚨 RENAME DEVICE: Allows assigning custom friendly names (e.g. "Kiran's iPhone")
+  Future<void> renameDevice(String deviceId, String newName) async {
+    final manager = await ref.read(deviceTrustManagerProvider.future);
+    await manager.renameDevice(deviceId, newName);
+    await _refreshBackground();
+
+    final cloud = await ref.read(cloudSyncProvider.future);
+    cloud.syncDevicesToCloud();
   }
 }
 final deviceRosterProvider = AsyncNotifierProvider<DeviceRosterNotifier, List<PairedDevice>>(DeviceRosterNotifier.new);
@@ -197,7 +214,6 @@ class AuditLogsNotifier extends AsyncNotifier<List<AuditLogDisplay>> {
 
   @override
   Future<List<AuditLogDisplay>> build() async {
-    // 🚨 SILENT BACKGROUND POLLING: Real-time logs as the operator taps!
     _logTimer ??= Timer.periodic(const Duration(seconds: 2), (_) => _refreshBackground());
     ref.onDispose(() => _logTimer?.cancel());
     return _fetchLogs();

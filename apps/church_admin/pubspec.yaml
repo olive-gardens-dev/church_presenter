@@ -17,6 +17,7 @@ dependencies:
   sqflite_common_ffi: ^2.4.0+3
   path: ^1.9.1
   window_manager: ^0.5.2
+  shared_preferences: ^2.5.5
 
 dev_dependencies:
   flutter_test:

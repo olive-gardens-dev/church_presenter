@@ -24,7 +24,7 @@ class DeviceTrustManager {
     _db = await databaseFactory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-          version: 2, // 🚨 UPGRADED VERSION to apply the new PIN table
+          version: 2,
           onCreate: (db, version) async {
             await db.execute('''
             CREATE TABLE roles (
@@ -67,7 +67,6 @@ class DeviceTrustManager {
             )
           ''');
 
-            // 🚨 SECURE DATABASE TABLE FOR ONE-TIME PINS
             await db.execute('''
             CREATE TABLE pairing_pins (
               pin TEXT PRIMARY KEY,
@@ -102,7 +101,6 @@ class DeviceTrustManager {
     );
   }
 
-  // 🚨 Generates the PIN into the shared SQLite DB
   Future<String> generatePairingPin() async {
     final pin = (_random.nextInt(900000) + 100000).toString();
     final expiresAt = DateTime.now().add(const Duration(minutes: 5)).toIso8601String();
@@ -115,7 +113,14 @@ class DeviceTrustManager {
     return pin;
   }
 
-  // 🚨 Function to link an operator to a device dynamically
+  Future<void> deleteDevice(String deviceId) async {
+    await _db.delete('devices', where: 'id = ?', whereArgs: [deviceId]);
+  }
+
+  Future<void> renameDevice(String deviceId, String newName) async {
+    await _db.update('devices', {'name': newName}, where: 'id = ?', whereArgs: [deviceId]);
+  }
+
   Future<void> assignOperatorToDevice(String deviceId, String operatorId) async {
     await _db.update('devices', {'linkedUserId': operatorId}, where: 'id = ?', whereArgs: [deviceId]);
   }
