@@ -1,32 +1,51 @@
-import 'dart:io';
 import 'package:sqflite/sqflite.dart';
-import 'package:path/path.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 
 /// Manages the secure SQL local persistence layer for all platform configuration.
 class ConfigDbProvider {
+  final SupportDirectoryProvider? _supportDirectoryProvider;
+  final DatabaseFactory? _databaseFactoryOverride;
+  final bool _singleInstance;
+
   Database? _database;
+  Future<Database>? _initFuture;
+
+  ConfigDbProvider({
+    SupportDirectoryProvider? supportDirectoryProvider,
+    DatabaseFactory? databaseFactoryOverride,
+    bool singleInstance = true,
+  })  : _supportDirectoryProvider = supportDirectoryProvider,
+        _databaseFactoryOverride = databaseFactoryOverride,
+        _singleInstance = singleInstance;
 
   Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+    if (_database != null && _database!.isOpen) return _database!;
+    if (_initFuture != null) return await _initFuture!;
+
+    final future = _initDatabase();
+    _initFuture = future;
+    try {
+      _database = await future;
+      return _database!;
+    } finally {
+      _initFuture = null;
+    }
   }
 
   Future<Database> _initDatabase() async {
-    // 🚨 THE FIX: Use Application Support Directory instead of getDatabasesPath()
-    final supportDir = await getApplicationSupportDirectory();
-    final customDbDir = Directory(join(supportDir.path, 'ChurchPresenter', 'databases'));
+    final path = await AppDatabasePaths.resolveDatabaseFile(
+      'lumen_settings.db',
+      supportDirectoryProvider: _supportDirectoryProvider,
+    );
 
-    if (!await customDbDir.exists()) {
-      await customDbDir.create(recursive: true);
-    }
-
-    final path = join(customDbDir.path, 'lumen_settings.db');
-
-    return await openDatabase(
+    return await SqliteRuntime.openConfiguredDatabase(
       path,
       version: 1,
+      singleInstance: _singleInstance,
+      enableWal: true,
+      busyTimeoutMs: SqliteRuntime.defaultBusyTimeoutMs,
+      enableForeignKeys: true,
+      factoryOverride: _databaseFactoryOverride,
       onCreate: (db, version) async {
         // Core table enforcing typed scopes, defaults, and quick indices
         await db.execute('''
@@ -49,6 +68,18 @@ class ConfigDbProvider {
         await _seedDefaults(db);
       },
     );
+  }
+
+  Future<void> close() async {
+    if (_initFuture != null) {
+      try {
+        await _initFuture;
+      } catch (_) {}
+    }
+    if (_database != null && _database!.isOpen) {
+      await _database!.close();
+    }
+    _database = null;
   }
 
   Future<void> _seedDefaults(Database db) async {

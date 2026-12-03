@@ -11,6 +11,8 @@ dependencies:
     sdk: flutter
 
   # Database & Pathing
+  sqlite_engine:
+    path: ../sqlite_engine
   sqflite_common: ^2.5.0
   sqflite_common_ffi: ^2.3.3      # Required for desktop (Windows/Mac/Linux) SQLite support
   path: ^1.9.0
@@ -27,6 +29,10 @@ dependencies:
 
   # Utilities
   meta: ^1.11.0                   # Required for the @immutable annotations on our domain models
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
 
 flutter:
   assets:

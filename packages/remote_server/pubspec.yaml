@@ -18,7 +18,11 @@ dependencies:
   nsd: ^5.0.1
   remote_protocol:
     path: ../remote_protocol
+  sqlite_engine:
+    path: ../sqlite_engine
   path_provider: ^2.1.6
 
 dev_dependencies:
+  flutter_test:
+    sdk: flutter
   lints: ^5.0.0

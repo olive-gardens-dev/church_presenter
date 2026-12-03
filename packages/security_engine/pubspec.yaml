@@ -16,6 +16,8 @@ dependencies:
   path_provider: ^2.1.6
   remote_protocol:
     path: ../remote_protocol
+  sqlite_engine:
+    path: ../sqlite_engine
   sqflite: ^2.4.2+1
   sqflite_common_ffi: ^2.4.0+3
 

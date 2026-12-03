@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 import 'firebase_options.dart';
 
 import 'screens/dashboard_screen.dart';
@@ -19,6 +20,7 @@ import 'providers/security_providers.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SqliteRuntime.ensureInitialized();
 
   try {
     await Firebase.initializeApp(

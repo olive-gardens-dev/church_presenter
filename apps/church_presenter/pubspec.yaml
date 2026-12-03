@@ -20,6 +20,10 @@ dependencies:
     path: ../../packages/lumen_design
   core_engine:
     path: ../../packages/core_engine
+  bible_engine:
+    path: ../../packages/bible_engine
+  sqlite_engine:
+    path: ../../packages/sqlite_engine
   songs_engine:
     path: ../../packages/song_engine
   observability_engine:

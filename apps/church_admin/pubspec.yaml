@@ -13,6 +13,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   security_engine:
     path: ../../packages/security_engine
+  sqlite_engine:
+    path: ../../packages/sqlite_engine
   sqflite: ^2.4.2+1
   sqflite_common_ffi: ^2.4.0+3
   path: ^1.9.1

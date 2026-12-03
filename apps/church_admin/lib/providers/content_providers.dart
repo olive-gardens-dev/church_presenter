@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 import 'package:path/path.dart';
 
 // ==========================================
@@ -30,16 +31,37 @@ class FeatureFlag {
 // SQLITE DATABASE ENGINE FOR CONTENT
 // ==========================================
 class ContentDatabaseEngine {
-  late Database _db;
+  Database? _db;
+  Future<void>? _initFuture;
+
+  Database get _requireDb {
+    final db = _db;
+    if (db == null || !db.isOpen) {
+      throw StateError('ContentDatabaseEngine is not initialized.');
+    }
+    return db;
+  }
 
   Future<void> init() async {
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, 'lefi_content.db');
+    if (_db != null && _db!.isOpen) return;
+    if (_initFuture != null) {
+      await _initFuture;
+      return;
+    }
 
-    _db = await openDatabase(
-      path,
-      version: 1,
-      onCreate: (db, version) async {
+    final future = () async {
+      final factory = SqliteRuntime.ensureInitialized() ?? databaseFactory;
+      final databasesPath = await factory.getDatabasesPath();
+      final path = join(databasesPath, 'lefi_content.db');
+
+      _db = await SqliteRuntime.openConfiguredDatabase(
+        path,
+        version: 1,
+        enableWal: true,
+        busyTimeoutMs: SqliteRuntime.defaultBusyTimeoutMs,
+        enableForeignKeys: true,
+        factoryOverride: factory,
+        onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE sermons (
             id TEXT PRIMARY KEY,
@@ -74,11 +96,30 @@ class ContentDatabaseEngine {
         }
       },
     );
+    }();
+    _initFuture = future;
+    try {
+      await future;
+    } finally {
+      _initFuture = null;
+    }
+  }
+
+  Future<void> close() async {
+    if (_initFuture != null) {
+      try {
+        await _initFuture;
+      } catch (_) {}
+    }
+    if (_db != null && _db!.isOpen) {
+      await _db!.close();
+    }
+    _db = null;
   }
 
   // --- SERMON QUERIES ---
   Future<List<SermonContent>> getSermons() async {
-    final results = await _db.query('sermons', orderBy: 'date DESC');
+    final results = await _requireDb.query('sermons', orderBy: 'date DESC');
     return results.map((r) => SermonContent(
       id: r['id'] as String,
       title: r['title'] as String,
@@ -90,7 +131,7 @@ class ContentDatabaseEngine {
   }
 
   Future<void> addSermon(SermonContent sermon) async {
-    await _db.insert('sermons', {
+    await _requireDb.insert('sermons', {
       'id': sermon.id,
       'title': sermon.title,
       'speaker': sermon.speaker,
@@ -102,7 +143,7 @@ class ContentDatabaseEngine {
 
   // --- FEATURE FLAG QUERIES ---
   Future<List<FeatureFlag>> getFeatureFlags() async {
-    final results = await _db.query('feature_flags');
+    final results = await _requireDb.query('feature_flags');
     return results.map((r) => FeatureFlag(
       id: r['id'] as String,
       name: r['name'] as String,
@@ -113,7 +154,7 @@ class ContentDatabaseEngine {
   }
 
   Future<void> toggleFeature(String id, bool isEnabled) async {
-    await _db.update('feature_flags', {'isEnabled': isEnabled ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+    await _requireDb.update('feature_flags', {'isEnabled': isEnabled ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
   }
 }
 
