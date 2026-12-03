@@ -370,7 +370,6 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
       ),
     );
   }
-
   void _showHardwareRoutingDialog(BuildContext context, OutputWindowManager router) {
     router.refreshDisplays();
 
@@ -387,6 +386,12 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
               final isMain = display.id == router.availableDisplays.first.id;
               final currentFeed = router.routingTable[display.id.toString()] ?? 'none';
 
+              // 🚨 THE FIX: Pull the actual hardware name from the OS via screen_retriever
+              // If the OS fails to provide a name, it gracefully falls back to the default labels.
+              final String hardwareName = (display.name != null && display.name!.trim().isNotEmpty)
+                  ? display.name!
+                  : (isMain ? 'Built-in Display' : 'External Monitor');
+
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(12),
@@ -401,7 +406,8 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(isMain ? 'Built-in Display' : 'External Monitor', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        // Renders the actual monitor name (e.g., "Mi TV" or "27G4")
+                        Text(hardwareName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         Text('${display.size.width.toInt()}x${display.size.height.toInt()}', style: const TextStyle(color: Colors.white38, fontSize: 12)),
                       ],
                     ),
@@ -433,6 +439,68 @@ class _CommandCenterPanelState extends ConsumerState<CommandCenterPanel> {
       ),
     );
   }
+  // void _showHardwareRoutingDialog(BuildContext context, OutputWindowManager router) {
+  //   router.refreshDisplays();
+  //
+  //   showDialog(
+  //     context: context,
+  //     builder: (context) => AlertDialog(
+  //       backgroundColor: LumenColors.surfaceElevatedDark,
+  //       title: const Text('Hardware Display Routing', style: TextStyle(color: Colors.white, fontSize: 16)),
+  //       content: SizedBox(
+  //         width: 400,
+  //         child: Column(
+  //           mainAxisSize: MainAxisSize.min,
+  //           children: router.availableDisplays.map((display) {
+  //             final isMain = display.id == router.availableDisplays.first.id;
+  //             final currentFeed = router.routingTable[display.id.toString()] ?? 'none';
+  //
+  //             return Container(
+  //               margin: const EdgeInsets.only(bottom: 12),
+  //               padding: const EdgeInsets.all(12),
+  //               decoration: BoxDecoration(
+  //                   color: LumenColors.surfaceDark,
+  //                   border: Border.all(color: Colors.white10),
+  //                   borderRadius: BorderRadius.circular(8)
+  //               ),
+  //               child: Row(
+  //                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  //                 children: [
+  //                   Column(
+  //                     crossAxisAlignment: CrossAxisAlignment.start,
+  //                     children: [
+  //                       Text(isMain ? 'Built-in Display' : 'External Monitor', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+  //                       Text('${display.size.width.toInt()}x${display.size.height.toInt()}', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+  //                     ],
+  //                   ),
+  //                   DropdownButtonHideUnderline(
+  //                     child: DropdownButton<String>(
+  //                       value: currentFeed,
+  //                       dropdownColor: LumenColors.backgroundDark,
+  //                       style: const TextStyle(color: LumenColors.accentBlue, fontSize: 13, fontWeight: FontWeight.bold),
+  //                       items: const [
+  //                         DropdownMenuItem(value: 'none', child: Text('Unassigned')),
+  //                         DropdownMenuItem(value: 'audience', child: Text('Audience')),
+  //                         DropdownMenuItem(value: 'stage', child: Text('Stage Display')),
+  //                         DropdownMenuItem(value: 'musicians', child: Text('Musicians')),
+  //                       ],
+  //                       onChanged: (value) {
+  //                         if (value != null) {
+  //                           router.assignDisplay(display, value);
+  //                           Navigator.pop(context);
+  //                         }
+  //                       },
+  //                     ),
+  //                   ),
+  //                 ],
+  //               ),
+  //             );
+  //           }).toList(),
+  //         ),
+  //       ),
+  //     ),
+  //   );
+  // }
 
   Widget _buildSection2And3PreviewAndLayers() {
     final liveState = ref.watch(livePresentationProvider);

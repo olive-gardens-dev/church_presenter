@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart'; // 🚨 NEW IMPORT
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'presentation_theme.dart';
 
@@ -17,7 +19,17 @@ class SqliteThemeRepository implements ThemeRepository {
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    final path = join(await getDatabasesPath(), 'lumen_themes.db');
+
+    // 🚨 THE FIX: Use macOS Application Support Directory instead of getDatabasesPath()
+    final supportDir = await getApplicationSupportDirectory();
+    final dbFolder = Directory(join(supportDir.path, 'LEFI', 'databases'));
+
+    if (!await dbFolder.exists()) {
+      await dbFolder.create(recursive: true);
+    }
+
+    final path = join(dbFolder.path, 'lumen_themes.db');
+
     _db = await openDatabase(
       path,
       version: 1,

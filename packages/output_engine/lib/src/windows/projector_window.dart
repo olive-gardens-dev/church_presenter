@@ -10,7 +10,6 @@ import '../models/render_payload.dart';
 class ProjectorWindow extends StatefulWidget {
   final String displayType;
   final int? displayId;
-
   const ProjectorWindow({
     super.key,
     required this.displayType,
@@ -31,16 +30,27 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
     super.initState();
     DesktopMultiWindow.setMethodHandler(_handleProjectorMethodCall);
 
-    if (widget.displayId != null) {
-      const MethodChannel('lefi_native_router').invokeMethod('snapToScreen', {
-        'displayId': widget.displayId,
-      });
+    // 🚨 THE FIX: Defer platform channel calls until the Flutter engine fully mounts the sub-window
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (widget.displayId != null) {
+        try {
+          const MethodChannel('lefi_native_router').invokeMethod('snapToScreen', {
+            'displayId': widget.displayId,
+          });
+          const MethodChannel('lefi_native_router').invokeMethod('elevateWindowLevel');
+        } catch (e) {
+          debugPrint('Native router error: $e');
+        }
+      }
 
-      // 🚨 OBS DEFEAT FIX 2: Trigger the native Swift layer to outrank OBS's Z-Index
-      const MethodChannel('lefi_native_router').invokeMethod('elevateWindowLevel');
-    }
-
-    DesktopMultiWindow.invokeMethod(0, 'request_initial_state', widget.displayType);
+      // Slight delay ensures the host window is ready to receive the state request
+      await Future.delayed(const Duration(milliseconds: 100));
+      try {
+        DesktopMultiWindow.invokeMethod(0, 'request_initial_state', widget.displayType);
+      } catch (e) {
+        debugPrint('Multi-window plugin error: $e');
+      }
+    });
   }
 
   Future<dynamic> _handleProjectorMethodCall(MethodCall call, int fromWindowId) async {
@@ -51,24 +61,17 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
   }
 
   void _updatePayload(RenderPayload newPayload) {
-    // 🚨 TRACE 2: Print incoming payload on the Projector Window
-    print('🎯 [PROJECTOR WINDOW TRACE] Received Payload. Length: ${newPayload.contentText.length} chars');
-    print('🎯 [PROJECTOR WINDOW TRACE] Target Text: "${newPayload.contentText}"');
-
     if (newPayload.mediaPath != _activeMediaPath) {
       _activeMediaPath = newPayload.mediaPath;
-
       if (_videoController != null) {
         final oldController = _videoController!;
         oldController.pause().then((_) => oldController.dispose());
         _videoController = null;
       }
-
       if (_activeMediaPath != null) {
         try {
           final controller = VideoPlayerController.file(File(_activeMediaPath!));
           _videoController = controller;
-
           controller.initialize().then((_) {
             if (mounted && _videoController == controller) {
               controller.setLooping(true);
@@ -83,7 +86,6 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
         _videoController?.play();
       } catch (_) {}
     }
-
     if (mounted) {
       setState(() => _currentPayload = newPayload);
       PlatformDispatcher.instance.scheduleFrame();
@@ -93,7 +95,6 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
   @override
   void dispose() {
     DesktopMultiWindow.setMethodHandler(null);
-    // FIX: Halt playback on window close
     _videoController?.pause().then((_) => _videoController?.dispose());
     super.dispose();
   }
@@ -103,7 +104,6 @@ class _ProjectorWindowState extends State<ProjectorWindow> {
     if (_currentPayload.isBlack) {
       return const Scaffold(backgroundColor: Colors.black);
     }
-
     return Scaffold(
       backgroundColor: Colors.black,
       body: SlideRenderer(

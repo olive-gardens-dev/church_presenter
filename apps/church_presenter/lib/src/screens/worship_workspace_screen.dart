@@ -49,7 +49,39 @@ class ReflowController extends Notifier<ReflowState?> {
     if (state == null) return;
     final newUndo = List<WorshipContent>.from(state!.undoStack)..add(state!.draft);
     if (newUndo.length > 50) newUndo.removeAt(0);
-    final newDraft = state!.draft.copyWith(masterSections: newSections);
+
+    // 🚨 BUG FIX 2: Synchronize text and name mutations to all existing arrangements
+    final sectionMap = { for (var sec in newSections) sec.id: sec };
+    final updatedArrangements = state!.draft.arrangements.map((arr) {
+      final updatedOrdered = arr.orderedSections.map((sec) {
+        final master = sectionMap[sec.id];
+        if (master != null) {
+          return ContentSection(
+            id: sec.id,
+            type: master.type,
+            name: master.name,
+            contentRaw: master.contentRaw,
+            sortOrder: sec.sortOrder,
+            repeatCount: sec.repeatCount,
+          );
+        }
+        return sec;
+      }).toList();
+
+      return ContentArrangement(
+        id: arr.id,
+        contentId: arr.contentId,
+        name: arr.name,
+        isMaster: arr.isMaster,
+        orderedSections: updatedOrdered,
+      );
+    }).toList();
+
+    final newDraft = state!.draft.copyWith(
+        masterSections: newSections,
+        arrangements: updatedArrangements
+    );
+
     state = state!.copyWith(draft: newDraft, undoStack: newUndo, redoStack: [], isDirty: true, focusedSectionIndex: newFocusIndex, structureVersion: isStructural ? state!.structureVersion + 1 : state!.structureVersion);
   }
 
@@ -131,9 +163,109 @@ class ReflowController extends Notifier<ReflowState?> {
     final repo = ref.read(worshipContentRepositoryProvider);
     final finalContent = state!.draft.copyWith(isTransient: false);
     await repo.saveContent(finalContent);
-    state = state!.copyWith(isDirty: false);
+
+    // 🚨 BUG FIX 1: Push the finalContent back into the state's draft so the UI reads the non-transient version
+    state = state!.copyWith(draft: finalContent, isDirty: false);
   }
 }
+
+// class ReflowController extends Notifier<ReflowState?> {
+//   @override
+//   ReflowState? build() => null;
+//
+//   void initialize(WorshipContent content) {
+//     state = ReflowState(draft: content.copyWith(), undoStack: [], redoStack: [], isDirty: false, structureVersion: 0);
+//   }
+//
+//   void _commitMutation(List<ContentSection> newSections, {int? newFocusIndex, bool isStructural = true}) {
+//     if (state == null) return;
+//     final newUndo = List<WorshipContent>.from(state!.undoStack)..add(state!.draft);
+//     if (newUndo.length > 50) newUndo.removeAt(0);
+//     final newDraft = state!.draft.copyWith(masterSections: newSections);
+//     state = state!.copyWith(draft: newDraft, undoStack: newUndo, redoStack: [], isDirty: true, focusedSectionIndex: newFocusIndex, structureVersion: isStructural ? state!.structureVersion + 1 : state!.structureVersion);
+//   }
+//
+//   void updateText(int sectionIndex, String newText) {
+//     if (state == null) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     if (sections[sectionIndex].contentRaw == newText) return;
+//     sections[sectionIndex] = ContentSection(id: sections[sectionIndex].id, type: sections[sectionIndex].type, name: sections[sectionIndex].name, contentRaw: newText, sortOrder: sections[sectionIndex].sortOrder, repeatCount: sections[sectionIndex].repeatCount);
+//     _commitMutation(sections, newFocusIndex: sectionIndex, isStructural: false); // isStructural false preserves typing
+//   }
+//
+//   void splitSlide(int sectionIndex, int cursorPosition) {
+//     if (state == null) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     final sec = sections[sectionIndex];
+//     final text = sec.contentRaw;
+//     final safeCursor = cursorPosition.clamp(0, text.length);
+//     sections[sectionIndex] = ContentSection(id: sec.id, type: sec.type, name: sec.name, contentRaw: text.substring(0, safeCursor).trim(), sortOrder: sec.sortOrder, repeatCount: sec.repeatCount);
+//     sections.insert(sectionIndex + 1, ContentSection(id: const Uuid().v4(), type: sec.type, name: sec.name, contentRaw: text.substring(safeCursor).trim(), sortOrder: sec.sortOrder + 1, repeatCount: sec.repeatCount));
+//     _commitMutation(sections, newFocusIndex: sectionIndex + 1, isStructural: true);
+//   }
+//
+//   void mergeWithPrevious(int sectionIndex) {
+//     if (state == null || sectionIndex <= 0) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     final prev = sections[sectionIndex - 1];
+//     final curr = sections[sectionIndex];
+//     sections[sectionIndex - 1] = ContentSection(id: prev.id, type: prev.type, name: prev.name, contentRaw: '${prev.contentRaw}\n${curr.contentRaw}'.trim(), sortOrder: prev.sortOrder, repeatCount: prev.repeatCount);
+//     sections.removeAt(sectionIndex);
+//     _commitMutation(sections, newFocusIndex: sectionIndex - 1, isStructural: true);
+//   }
+//
+//   void changeGroup(int sectionIndex, String newGroupName) {
+//     if (state == null) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     final currentGroupName = sections[sectionIndex].name;
+//     int startIndex = sectionIndex;
+//     while (startIndex > 0 && sections[startIndex - 1].name == currentGroupName) startIndex--;
+//     int endIndex = sectionIndex;
+//     while (endIndex < sections.length - 1 && sections[endIndex + 1].name == currentGroupName) endIndex++;
+//     for (int i = startIndex; i <= endIndex; i++) {
+//       sections[i] = ContentSection(id: sections[i].id, type: sections[i].type, name: newGroupName, contentRaw: sections[i].contentRaw, sortOrder: sections[i].sortOrder, repeatCount: sections[i].repeatCount);
+//     }
+//     _commitMutation(sections, newFocusIndex: sectionIndex, isStructural: true);
+//   }
+//
+//   void duplicateSlide(int sectionIndex) {
+//     if (state == null) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     sections.insert(sectionIndex + 1, ContentSection(id: const Uuid().v4(), type: sections[sectionIndex].type, name: sections[sectionIndex].name, contentRaw: sections[sectionIndex].contentRaw, sortOrder: sections[sectionIndex].sortOrder + 1, repeatCount: sections[sectionIndex].repeatCount));
+//     _commitMutation(sections, newFocusIndex: sectionIndex + 1, isStructural: true);
+//   }
+//
+//   void deleteSlide(int sectionIndex) {
+//     if (state == null) return;
+//     final sections = List<ContentSection>.from(state!.draft.masterSections);
+//     sections.removeAt(sectionIndex);
+//     _commitMutation(sections, isStructural: true);
+//   }
+//
+//   void undo() {
+//     if (state == null || state!.undoStack.isEmpty) return;
+//     final newUndo = List<WorshipContent>.from(state!.undoStack);
+//     final prevDraft = newUndo.removeLast();
+//     final newRedo = List<WorshipContent>.from(state!.redoStack)..add(state!.draft);
+//     state = state!.copyWith(draft: prevDraft, undoStack: newUndo, redoStack: newRedo, structureVersion: state!.structureVersion + 1);
+//   }
+//
+//   void redo() {
+//     if (state == null || state!.redoStack.isEmpty) return;
+//     final newRedo = List<WorshipContent>.from(state!.redoStack);
+//     final nextDraft = newRedo.removeLast();
+//     final newUndo = List<WorshipContent>.from(state!.undoStack)..add(state!.draft);
+//     state = state!.copyWith(draft: nextDraft, undoStack: newUndo, redoStack: newRedo, structureVersion: state!.structureVersion + 1);
+//   }
+//
+//   Future<void> save() async {
+//     if (state == null) return;
+//     final repo = ref.read(worshipContentRepositoryProvider);
+//     final finalContent = state!.draft.copyWith(isTransient: false);
+//     await repo.saveContent(finalContent);
+//     state = state!.copyWith(isDirty: false);
+//   }
+// }
 
 final reflowControllerProvider = NotifierProvider<ReflowController, ReflowState?>(ReflowController.new);
 
