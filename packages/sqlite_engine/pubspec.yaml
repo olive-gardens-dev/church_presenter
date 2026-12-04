@@ -1,0 +1,26 @@
+name: sqlite_engine
+description: Centralized SQLite FFI initialization, path resolution, PRAGMA configuration, and safe database migration utilities.
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: '>=3.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.3
+  meta: ^1.11.0
+  path: ^1.8.3
+  path_provider: ^2.1.2
+  sqflite: ^2.3.0
+  sqflite_common: ^2.5.0
+  sqflite_common_ffi: ^2.3.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  path_provider_platform_interface: ^2.1.2
+  plugin_platform_interface: ^2.1.8

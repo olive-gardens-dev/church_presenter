@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:meta/meta.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:shelf_router/shelf_router.dart';
@@ -8,8 +9,8 @@ import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:remote_protocol/remote_protocol.dart';
 
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 
 import 'lan_broadcaster.dart';
 import 'client_session.dart';
@@ -22,20 +23,57 @@ class RemoteControlServer {
   final LanBroadcaster _broadcaster = LanBroadcaster();
   CommandHandler? onCommandReceived;
 
+  final SupportDirectoryProvider? _supportDirectoryProvider;
+  final String? _canonicalPathOverride;
+  final String? _legacyPathOverride;
+  final bool? _isMacOsOverride;
+  final String? _homeDirectoryOverride;
+  final DatabaseFactory? _databaseFactoryOverride;
+
   Database? _db;
+  Future<Database>? _dbOpenFuture;
+
+  RemoteControlServer({
+    SupportDirectoryProvider? supportDirectoryProvider,
+    String? canonicalPathOverride,
+    String? legacyPathOverride,
+    bool? isMacOsOverride,
+    String? homeDirectoryOverride,
+    DatabaseFactory? databaseFactoryOverride,
+  })  : _supportDirectoryProvider = supportDirectoryProvider,
+        _canonicalPathOverride = canonicalPathOverride,
+        _legacyPathOverride = legacyPathOverride,
+        _isMacOsOverride = isMacOsOverride,
+        _homeDirectoryOverride = homeDirectoryOverride,
+        _databaseFactoryOverride = databaseFactoryOverride;
 
   // 🚨 OPTIMIZATION: Singleton Database Connection to prevent SQLite file locks
   Future<Database> _getDatabase() async {
-    if (_db != null) return _db!;
-    sqfliteFfiInit();
-    final homeDir = Platform.environment['HOME'];
-    if (homeDir == null) throw Exception('Cannot determine HOME directory.');
-    final lefiAppSupportDir = join(homeDir, 'Library', 'Application Support', 'LEFI');
-    await Directory(lefiAppSupportDir).create(recursive: true);
-    final path = join(lefiAppSupportDir, 'security_trust.db');
-    _db = await databaseFactoryFfi.openDatabase(path);
-    return _db!;
+    if (_db != null && _db!.isOpen) return _db!;
+    if (_dbOpenFuture != null) return await _dbOpenFuture!;
+
+    final future = () async {
+      final db = await SecurityTrustDatabase.open(
+        supportDirectoryProvider: _supportDirectoryProvider,
+        canonicalPathOverride: _canonicalPathOverride,
+        legacyPathOverride: _legacyPathOverride,
+        isMacOsOverride: _isMacOsOverride,
+        homeDirectoryOverride: _homeDirectoryOverride,
+        databaseFactoryOverride: _databaseFactoryOverride,
+      );
+      _db = db;
+      return db;
+    }();
+    _dbOpenFuture = future;
+    try {
+      return await future;
+    } finally {
+      _dbOpenFuture = null;
+    }
   }
+
+  @visibleForTesting
+  Future<Database> getDatabaseForTesting() => _getDatabase();
 
   Future<void> start({int port = 8080}) async {
     if (_httpServer != null) return;
@@ -64,7 +102,16 @@ class RemoteControlServer {
     _activeSessions.clear();
     await _httpServer?.close(force: true);
     _httpServer = null;
+    if (_dbOpenFuture != null) {
+      try {
+        await _dbOpenFuture;
+      } catch (_) {}
+    }
+    if (_db != null && _db!.isOpen) {
+      await _db!.close();
+    }
     _db = null;
+    _dbOpenFuture = null;
     print('🛑 Remote Control Server stopped.');
   }
 

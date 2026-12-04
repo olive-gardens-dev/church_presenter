@@ -1,39 +1,61 @@
 import 'dart:io';
+
 import 'package:flutter/services.dart';
-import 'package:path/path.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 
 typedef CentralLogger = void Function(String message, [Object? error, StackTrace? stackTrace]);
 
 class DatabaseProvider {
   final Map<String, Database> _openDatabases = {};
+  final Map<String, Future<Database>> _openingDatabases = {};
   final CentralLogger? logger;
+  final SupportDirectoryProvider? _supportDirectoryProvider;
+  final DatabaseFactory? _databaseFactoryOverride;
+  final bool _singleInstance;
 
-  DatabaseProvider({this.logger});
+  DatabaseProvider({
+    this.logger,
+    SupportDirectoryProvider? supportDirectoryProvider,
+    DatabaseFactory? databaseFactoryOverride,
+    bool singleInstance = true,
+  })  : _supportDirectoryProvider = supportDirectoryProvider,
+        _databaseFactoryOverride = databaseFactoryOverride,
+        _singleInstance = singleInstance;
 
   Future<Database> getDatabase(String dbFileName) async {
-    if (_openDatabases.containsKey(dbFileName)) {
-      return _openDatabases[dbFileName]!;
+    final existing = _openDatabases[dbFileName];
+    if (existing != null && existing.isOpen) {
+      return existing;
     }
 
-    final database = await _initAndOpenDatabase(dbFileName);
-    _openDatabases[dbFileName] = database;
+    final inFlight = _openingDatabases[dbFileName];
+    if (inFlight != null) {
+      return inFlight;
+    }
 
-    return database;
+    final future = () async {
+      final database = await _initAndOpenDatabase(dbFileName);
+      _openDatabases[dbFileName] = database;
+      return database;
+    }();
+    _openingDatabases[dbFileName] = future;
+    try {
+      return await future;
+    } finally {
+      _openingDatabases.remove(dbFileName);
+    }
   }
 
   Future<Database> _initAndOpenDatabase(String dbFileName) async {
-    // 🚨 THE FIX: Use Application Support Directory instead of getDatabasesPath()
-    final supportDir = await getApplicationSupportDirectory();
-    final customDbDir = Directory(join(supportDir.path, 'ChurchPresenter', 'databases'));
-
-    if (!await customDbDir.exists()) {
-      await customDbDir.create(recursive: true);
-    }
-
-    final path = join(customDbDir.path, dbFileName);
-    final exists = await databaseExists(path);
+    final factory = _databaseFactoryOverride ??
+        SqliteRuntime.ensureInitialized() ??
+        databaseFactory;
+    final path = await AppDatabasePaths.resolveDatabaseFile(
+      dbFileName,
+      supportDirectoryProvider: _supportDirectoryProvider,
+    );
+    final exists = await factory.databaseExists(path);
 
     if (!exists) {
       try {
@@ -43,7 +65,9 @@ class DatabaseProvider {
         final ByteData data = await rootBundle.load(assetPath);
         final List<int> bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
 
-        await File(path).writeAsBytes(bytes, flush: true);
+        final tempFile = File('$path.tmp');
+        await tempFile.writeAsBytes(bytes, flush: true);
+        await tempFile.rename(path);
       } catch (e, stackTrace) {
         logger?.call('File System Exception: Failed to copy database $dbFileName', e, stackTrace);
         throw Exception('Initialization Error: rootBundle could not find packages/bible_engine/assets/databases/$dbFileName. Verify pubspec.yaml and case sensitivity.');
@@ -51,7 +75,15 @@ class DatabaseProvider {
     }
 
     try {
-      return await openDatabase(path, readOnly: true);
+      return await SqliteRuntime.openConfiguredDatabase(
+        path,
+        readOnly: true,
+        singleInstance: _singleInstance,
+        enableWal: false,
+        enableForeignKeys: false,
+        busyTimeoutMs: SqliteRuntime.defaultBusyTimeoutMs,
+        factoryOverride: factory,
+      );
     } catch (e, stackTrace) {
       logger?.call('SQLite Exception: Failed to open database $dbFileName', e, stackTrace);
       throw Exception('Database Error: The file $dbFileName is corrupted or unreadable.');
@@ -59,6 +91,13 @@ class DatabaseProvider {
   }
 
   Future<void> closeAll() async {
+    if (_openingDatabases.isNotEmpty) {
+      for (final future in _openingDatabases.values.toList()) {
+        try {
+          await future;
+        } catch (_) {}
+      }
+    }
     for (final db in _openDatabases.values) {
       if (db.isOpen) {
         await db.close();

@@ -12,7 +12,7 @@ class BibleInitialization extends _$BibleInitialization {
 
     // Hardcoded default translations to spin up on startup.
     // This can be fed dynamically from a configuration engine later.
-    await repository.initialize(['ENG_KJV', 'SPA_RVR']);
+    await repository.initialize(['ENG_KJV', 'SPA_RV']);
   }
 }
 
