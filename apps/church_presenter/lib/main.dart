@@ -8,6 +8,7 @@ import 'package:core_engine/core_engine.dart';
 import 'package:observability_engine/observability_engine.dart';
 import 'package:configuration_engine/configuration_engine.dart';
 import 'package:bible_engine/bible_engine.dart';
+import 'package:sqlite_engine/sqlite_engine.dart';
 import 'package:output_engine/output_engine.dart';
 import 'package:presentation_engine/presentation_engine.dart';
 import 'package:presentation_engine/src/ui/theme_designer_screen.dart';
@@ -435,6 +436,7 @@ void _sendError(ClientSession session, String requestId, String code, String mes
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  SqliteRuntime.ensureInitialized();
 
   if (args.isNotEmpty && args.first == 'multi_window') {
     final argument = args[2];
